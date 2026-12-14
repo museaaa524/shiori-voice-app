@@ -1,0 +1,52 @@
+name: Build unsigned IPA
+
+# Phase 0: build the upstream sample app (IrodoriV5Trial) into an
+# unsigned .ipa that SideStore can sign on-device with the dedicated
+# signing Apple ID. No signing identity is needed in CI.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Check out this repo
+        uses: actions/checkout@v4
+
+      - name: Fetch upstream Irodori CoreML runtime (pinned)
+        run: |
+          git clone --depth 1 --branch v0.3.1 \
+            https://github.com/Corvelis/irodori-tts-coreml.git upstream
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build sample app (unsigned)
+        run: |
+          xcodebuild \
+            -project upstream/Examples/IrodoriV5Trial.xcodeproj \
+            -scheme IrodoriV5Trial \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            build
+
+      - name: Package IPA
+        run: |
+          APP=$(find build/Build/Products -name '*.app' -maxdepth 2 | head -1)
+          echo "App: $APP"
+          mkdir -p Payload
+          cp -R "$APP" Payload/
+          zip -qry IrodoriV5Trial-unsigned.ipa Payload
+          ls -lh IrodoriV5Trial-unsigned.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: IrodoriV5Trial-unsigned
+          path: IrodoriV5Trial-unsigned.ipa
+          retention-days: 14
