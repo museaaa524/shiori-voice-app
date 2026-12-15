@@ -9,6 +9,13 @@ struct ChatBubble: Identifiable {
     var audioURL: URL?
     var speaking = false
     var mediaCode: String?
+    let date = Date()
+}
+
+extension Color {
+    static let lineBG = Color(red: 0.549, green: 0.671, blue: 0.847)
+    static let lineGreen = Color(red: 0.553, green: 0.878, blue: 0.333)
+    static let lineHeader = Color(red: 0.161, green: 0.208, blue: 0.286)
 }
 
 // Local media pack (photos/videos) imported once from Files into the app's
@@ -213,6 +220,33 @@ struct ChatView: View {
     @State private var importingMedia = false
     @State private var showingModelImporter = false
     @State private var mediaCount = MediaStore.count
+    @State private var fullscreenMedia: FullscreenMedia?
+
+    struct FullscreenMedia: Identifiable {
+        let id = UUID()
+        let url: URL
+    }
+
+    @ViewBuilder
+    private func avatarView(size: CGFloat) -> some View {
+        if let url = MediaStore.url(for: "avatar"), let img = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: img)
+                .resizable().scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(Circle())
+        } else {
+            Circle()
+                .fill(Color.white.opacity(0.7))
+                .frame(width: size, height: size)
+                .overlay(Image(systemName: "person.fill").foregroundStyle(Color.secondary))
+        }
+    }
+
+    private func timeLabel(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "H:mm"
+        return f.string(from: date)
+    }
 
     init(model: TrialViewModel) {
         self.model = model
@@ -224,15 +258,25 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
-                        ForEach(chat.bubbles) { bubble in
-                            bubbleView(bubble).id(bubble.id)
+                        ForEach(Array(chat.bubbles.enumerated()), id: \.element.id) { idx, bubble in
+                            bubbleView(bubble, showName: idx == 0 || chat.bubbles[idx - 1].mine).id(bubble.id)
                         }
                         if chat.waiting {
-                            HStack { ProgressView(); Text("考え中…").foregroundStyle(.secondary) }
+                            HStack(alignment: .top, spacing: 6) {
+                                avatarView(size: 36)
+                                Text("…")
+                                    .padding(.horizontal, 12).padding(.vertical, 8)
+                                    .background(Color.white)
+                                    .foregroundStyle(Color.black)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                                Spacer()
+                            }
                         }
                     }
-                    .padding()
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 12)
                 }
+                .background(Color.lineBG)
                 .onChange(of: chat.bubbles.count) { _, _ in
                     if let last = chat.bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
@@ -242,22 +286,40 @@ struct ChatView: View {
                 inputFocused = false
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
-            Divider()
             HStack(spacing: 8) {
-                TextField("詩織に話しかける", text: $chat.input, axis: .vertical)
-                    .textFieldStyle(.roundedBorder)
+                TextField("メッセージを入力", text: $chat.input, axis: .vertical)
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 20))
                     .lineLimit(1...4)
                     .focused($inputFocused)
-                Button("送信") { chat.send(); inputFocused = false }
-                    .disabled(!chat.hasKey || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button {
+                    chat.send(); inputFocused = false
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 30))
+                        .foregroundStyle(chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? Color.secondary.opacity(0.4) : Color.lineGreen)
+                }
+                .disabled(!chat.hasKey || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color(red: 0.96, green: 0.96, blue: 0.97))
         }
-        .navigationTitle("詩織と話す")
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                HStack(spacing: 8) {
+                    avatarView(size: 30)
+                    Text("詩織").font(.headline)
+                }
+            }
             ToolbarItem(placement: .primaryAction) {
                 Button { showingKey = true } label: { Image(systemName: "key") }
             }
+        }
+        .fullScreenCover(item: $fullscreenMedia) { item in
+            MediaFullscreenView(url: item.url)
         }
         .sheet(isPresented: $showingKey) {
             NavigationStack {
@@ -270,7 +332,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb6（動画と送信の修正）")
+                        Text("kb7（LINE風画面）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -308,26 +370,49 @@ struct ChatView: View {
     }
 
     @ViewBuilder
-    private func bubbleView(_ bubble: ChatBubble) -> some View {
-        HStack {
-            if bubble.mine { Spacer(minLength: 40) }
-            VStack(alignment: bubble.mine ? .trailing : .leading, spacing: 4) {
-                if let code = bubble.mediaCode, let url = MediaStore.url(for: code) {
-                    mediaView(url)
+    private func bubbleView(_ bubble: ChatBubble, showName: Bool) -> some View {
+        if bubble.mine {
+            HStack(alignment: .bottom, spacing: 4) {
+                Spacer(minLength: 60)
+                VStack(alignment: .trailing, spacing: 1) {
+                    Text("既読").font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.9))
+                    Text(timeLabel(bubble.date)).font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.9))
                 }
                 Text(bubble.text)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(bubble.mine ? Color.accentColor : Color.secondary.opacity(0.18))
-                    .foregroundStyle(bubble.mine ? Color.white : Color.primary)
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
-                if !bubble.mine, bubble.audioURL != nil {
-                    Button { chat.replay(bubble) } label: {
-                        Label("もう一度聞く", systemImage: "play.circle")
-                            .font(.caption)
+                    .background(Color.lineGreen)
+                    .foregroundStyle(Color.black)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+            }
+        } else {
+            HStack(alignment: .top, spacing: 6) {
+                avatarView(size: 36)
+                VStack(alignment: .leading, spacing: 3) {
+                    if showName {
+                        Text("詩織").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.95))
+                    }
+                    if let code = bubble.mediaCode, let url = MediaStore.url(for: code) {
+                        mediaView(url)
+                            .onTapGesture { fullscreenMedia = FullscreenMedia(url: url) }
+                    }
+                    HStack(alignment: .bottom, spacing: 4) {
+                        Text(bubble.text)
+                            .padding(.horizontal, 12).padding(.vertical, 8)
+                            .background(Color.white)
+                            .foregroundStyle(Color.black)
+                            .clipShape(RoundedRectangle(cornerRadius: 18))
+                        Text(timeLabel(bubble.date)).font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.9))
+                    }
+                    if bubble.audioURL != nil {
+                        Button { chat.replay(bubble) } label: {
+                            Label("もう一度聞く", systemImage: "play.circle")
+                                .font(.caption)
+                                .foregroundStyle(Color.white)
+                        }
                     }
                 }
+                Spacer(minLength: 60)
             }
-            if !bubble.mine { Spacer(minLength: 40) }
         }
     }
 
@@ -335,15 +420,61 @@ struct ChatView: View {
     private func mediaView(_ url: URL) -> some View {
         if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
             LoopingVideoView(url: url)
-                .frame(maxWidth: 260)
+                .frame(maxWidth: 240)
                 .aspectRatio(3/4, contentMode: .fit)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .clipShape(RoundedRectangle(cornerRadius: 14))
         } else if let img = UIImage(contentsOfFile: url.path) {
             Image(uiImage: img)
                 .resizable()
                 .scaledToFit()
-                .frame(maxWidth: 260)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .frame(maxWidth: 240)
+                .clipShape(RoundedRectangle(cornerRadius: 14))
+        }
+    }
+}
+
+struct MediaFullscreenView: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var player = AVPlayer()
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
+                VideoPlayer(player: player)
+                    .ignoresSafeArea()
+                    .onAppear {
+                        player.replaceCurrentItem(with: AVPlayerItem(url: url))
+                        player.play()
+                    }
+                    .onDisappear { player.pause() }
+            } else if let img = UIImage(contentsOfFile: url.path) {
+                Image(uiImage: img)
+                    .resizable().scaledToFit()
+                    .scaleEffect(scale)
+                    .gesture(MagnificationGesture()
+                        .onChanged { v in scale = lastScale * v }
+                        .onEnded { _ in lastScale = scale })
+                    .onTapGesture(count: 2) {
+                        scale = scale > 1 ? 1 : 2
+                        lastScale = scale
+                    }
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 30))
+                            .foregroundStyle(Color.white.opacity(0.9))
+                    }
+                    .padding()
+                }
+                Spacer()
+            }
         }
     }
 }
