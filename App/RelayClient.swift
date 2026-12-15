@@ -50,27 +50,31 @@ final class RelayClient {
         _ = try? await URLSession.shared.data(for: req)
     }
 
-    // Streams decrypted down-topic messages until cancelled.
+    // Polls the down topic for decrypted messages until cancelled.
+    // (SSE streaming proved unreliable on device; short polling with
+    // ntfy's since cursor is simple and catches up after gaps.)
     func streamDown(onMessage: @escaping ([String: Any]) -> Void) async {
-        guard let url = URL(string: "https://\(Self.host)/\(crypto.topic("down"))/sse") else { return }
+        var since = String(Int(Date().timeIntervalSince1970) - 300)
+        var seen = Set<String>()
         while !Task.isCancelled {
-            do {
-                let (bytes, _) = try await URLSession.shared.bytes(from: url)
-                for try await line in bytes.lines {
-                    if Task.isCancelled { return }
-                    guard line.hasPrefix("data:") else { continue }
-                    let json = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-                    guard let data = json.data(using: .utf8),
-                          let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+            let urlString = "https://\(Self.host)/\(crypto.topic("down"))/json?poll=1&since=\(since)"
+            if let url = URL(string: urlString),
+               let (data, _) = try? await URLSession.shared.data(from: url),
+               let text = String(data: data, encoding: .utf8) {
+                for line in text.split(separator: "\n") {
+                    guard let lineData = line.data(using: .utf8),
+                          let ev = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
                           ev["event"] as? String == "message",
+                          let id = ev["id"] as? String,
+                          !seen.contains(id),
                           let body = ev["message"] as? String,
                           let msg = crypto.decrypt(body) else { continue }
+                    seen.insert(id)
+                    since = id
                     onMessage(msg)
                 }
-            } catch {
-                if Task.isCancelled { return }
             }
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
         }
     }
 }
