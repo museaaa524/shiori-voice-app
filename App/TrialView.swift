@@ -185,7 +185,11 @@ struct TrialView: View {
         #if os(iOS)
         .scrollDismissesKeyboard(.interactively)
         #endif
-        .background(canvas)
+        .background(canvas.contentShape(Rectangle()).onTapGesture {
+            #if os(iOS)
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            #endif
+        })
         .navigationTitle("Irodori V5")
     }
 
