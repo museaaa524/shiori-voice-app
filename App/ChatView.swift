@@ -47,6 +47,24 @@ enum MediaStore {
     }
 }
 
+// Imports a model bundle folder (Models-INT8) picked in Files into
+// Documents/Models-INT8, where TrialViewModel's manual scan finds it.
+enum ModelImport {
+    static func importFolder(_ folder: URL) {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        // Accept either the Models-INT8 folder itself or a parent containing it.
+        var source = folder
+        let nested = folder.appendingPathComponent("Models-INT8", isDirectory: true)
+        if fm.fileExists(atPath: nested.path) { source = nested }
+        let dest = docs.appendingPathComponent("Models-INT8", isDirectory: true)
+        try? fm.removeItem(at: dest)
+        try? fm.copyItem(at: source, to: dest)
+    }
+}
+
 @MainActor
 final class ChatModel: ObservableObject {
     @Published var bubbles: [ChatBubble] = []
@@ -193,6 +211,7 @@ struct ChatView: View {
     @State private var inputExpanded = true
     @FocusState private var inputFocused: Bool
     @State private var importingMedia = false
+    @State private var showingModelImporter = false
     @State private var mediaCount = MediaStore.count
 
     init(model: TrialViewModel) {
@@ -258,7 +277,12 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb3（キーボード閉じるボタン付き）")
+                        Text("kb4（モデル取り込み付き）")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("モデル") {
+                        Button("モデルフォルダを取り込む") { showingModelImporter = true }
+                        Text("Models-INT8 フォルダを選ぶと、アプリ内に取り込みます。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("素材パック") {
@@ -271,6 +295,12 @@ struct ChatView: View {
                     if case .success(let url) = result {
                         _ = MediaStore.importFolder(url)
                         mediaCount = MediaStore.count
+                    }
+                }
+                .fileImporter(isPresented: $showingModelImporter, allowedContentTypes: [.folder]) { result in
+                    if case .success(let url) = result {
+                        ModelImport.importFolder(url)
+                        model.refreshModels()
                     }
                 }
                 .navigationTitle("設定")
