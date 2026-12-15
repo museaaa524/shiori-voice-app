@@ -20,6 +20,20 @@ jobs:
         run: |
           git clone --depth 1 --branch v0.3.1 \
             https://github.com/Corvelis/irodori-tts-coreml.git upstream
+          # Xcode 26.3 (Swift 6.2) rejects the one-line return in
+          # V5Tokenizer.render (String.Index/Int subscript error);
+          # upstream builds with Xcode 27. Split it into two lines.
+          python3 - <<'PY'
+          import pathlib
+          p = pathlib.Path("upstream/Sources/IrodoriTTSV5/V5Tokenizer.swift")
+          s = p.read_text()
+          old = "return first.prefix + source[first.start..<last.end] + last.suffix"
+          new = ("let middle = String(source[first.start..<last.end])\n"
+                 "        return first.prefix + middle + last.suffix")
+          assert old in s, "patch target not found"
+          p.write_text(s.replace(old, new))
+          print("patched V5Tokenizer.render")
+          PY
 
       - name: Select newest Xcode
         run: |
