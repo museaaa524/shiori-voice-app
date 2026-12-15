@@ -74,7 +74,7 @@ final class RelayClient {
                     onMessage(msg)
                 }
             }
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            try? await Task.sleep(nanoseconds: 700_000_000)
         }
     }
 }
