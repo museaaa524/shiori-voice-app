@@ -169,6 +169,8 @@ final class ChatModel: ObservableObject {
                 Task { @MainActor in self?.handle(msg) }
             }
         }
+        // Wake the reply worker now so the first message is fast too.
+        Task { await client.postUp(["t": "wake", "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
         if model.ready && !model.warmed { model.preload() }
     }
 
