@@ -834,6 +834,14 @@ struct CallView: View {
                         .multilineTextAlignment(.center).padding(.horizontal, 24)
                 }
                 Spacer()
+                if chat.speaking {
+                    Button { chat.interruptPlayback() } label: {
+                        Text("止める").font(.subheadline.bold()).foregroundStyle(.white)
+                            .padding(.horizontal, 18).padding(.vertical, 9)
+                            .background(Capsule().fill(Color.white.opacity(0.18)))
+                    }
+                    .padding(.bottom, 14)
+                }
                 HStack(spacing: 44) {
                     Button {
                         muted.toggle()
