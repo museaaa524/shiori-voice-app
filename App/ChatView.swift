@@ -98,7 +98,6 @@ final class ChatModel: ObservableObject {
         input = ""
         bubbles.append(ChatBubble(mine: true, text: text))
         waiting = true
-        playAck()
         let id = UUID().uuidString
         let client = RelayClient(crypto: crypto)
         Task { await client.postUp(["t": "msg", "id": id, "text": text, "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
@@ -135,24 +134,7 @@ final class ChatModel: ObservableObject {
         else if media.hasPrefix("c") || media.hasPrefix("d") || media.hasPrefix("morph-") { heat = max(heat == 3 ? 0 : heat, 1) }
     }
 
-    // Instant shelf breath on send, so the wait never feels empty.
-    private func playAck() {
-        let pool: [String]
-        switch heat {
-        case 2: pool = ["breath_hot1", "breath_hot2", "breath_hot3"]
-        case 1: pool = ["breath_mid1", "breath_mid2", "breath_mid3"]
-        case 3: pool = ["after1", "after2", "after3"]
-        default: pool = ["breath_soft1", "breath_soft2", "breath_soft3"]
-        }
-        let id = pool[ackIndex % pool.count]
-        ackIndex += 1
-        guard let url = MediaStore.url(for: "shelf-\(id)") else { return }
-        let previous = synthChain
-        synthChain = Task {
-            await previous?.value
-            await play(url)
-        }
-    }
+    // (No instant ack: shelf clips play only when the reply itself uses one.)
 
     private func speak(text: String, style: String, seed: UInt32, bubbleIndex: Int) async {
         do {
