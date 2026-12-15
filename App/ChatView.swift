@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 
 struct ChatBubble: Identifiable {
     let id = UUID()
@@ -7,6 +8,43 @@ struct ChatBubble: Identifiable {
     var text: String
     var audioURL: URL?
     var speaking = false
+    var mediaCode: String?
+}
+
+// Local media pack (photos/videos) imported once from Files into the app's
+// own storage. The relay only sends a code name; media never leaves the phone.
+enum MediaStore {
+    static var dir: URL {
+        let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        let d = base.appendingPathComponent("Media", isDirectory: true)
+        try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+        return d
+    }
+    static func url(for code: String) -> URL? {
+        for ext in ["jpg", "jpeg", "png", "mp4", "mov"] {
+            let u = dir.appendingPathComponent("\(code).\(ext)")
+            if FileManager.default.fileExists(atPath: u.path) { return u }
+        }
+        return nil
+    }
+    static var count: Int {
+        (try? FileManager.default.contentsOfDirectory(atPath: dir.path).count) ?? 0
+    }
+    static func importFolder(_ folder: URL) -> Int {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+        var copied = 0
+        let fm = FileManager.default
+        let items = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for item in items {
+            let ext = item.pathExtension.lowercased()
+            guard ["jpg", "jpeg", "png", "mp4", "mov"].contains(ext) else { continue }
+            let dest = dir.appendingPathComponent(item.lastPathComponent)
+            try? fm.removeItem(at: dest)
+            if (try? fm.copyItem(at: item, to: dest)) != nil { copied += 1 }
+        }
+        return copied
+    }
 }
 
 @MainActor
@@ -68,7 +106,8 @@ final class ChatModel: ObservableObject {
         guard type == "sent", let text = msg["text"] as? String else { return }
         let style = msg["style"] as? String ?? ""
         let seed = UInt32(truncatingIfNeeded: (msg["seed"] as? NSNumber)?.int64Value ?? 11)
-        bubbles.append(ChatBubble(mine: false, text: text))
+        let media = msg["media"] as? String
+        bubbles.append(ChatBubble(mine: false, text: text, mediaCode: media))
         let index = bubbles.count - 1
         let previous = synthChain
         synthChain = Task {
@@ -131,6 +170,8 @@ struct ChatView: View {
     @ObservedObject var model: TrialViewModel
     @StateObject private var chat: ChatModel
     @State private var showingKey = false
+    @State private var importingMedia = false
+    @State private var mediaCount = MediaStore.count
 
     init(model: TrialViewModel) {
         self.model = model
@@ -181,6 +222,17 @@ struct ChatView: View {
                         Text(chat.hasKey ? "キーは有効です。" : "キーが未設定か、形式が違います。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    Section("素材パック") {
+                        Button("素材フォルダを取り込む") { importingMedia = true }
+                        Text("取り込み済み: \(mediaCount) 件")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                .fileImporter(isPresented: $importingMedia, allowedContentTypes: [.folder]) { result in
+                    if case .success(let url) = result {
+                        _ = MediaStore.importFolder(url)
+                        mediaCount = MediaStore.count
+                    }
                 }
                 .navigationTitle("設定")
                 .toolbar {
@@ -198,6 +250,9 @@ struct ChatView: View {
         HStack {
             if bubble.mine { Spacer(minLength: 40) }
             VStack(alignment: bubble.mine ? .trailing : .leading, spacing: 4) {
+                if let code = bubble.mediaCode, let url = MediaStore.url(for: code) {
+                    mediaView(url)
+                }
                 Text(bubble.text)
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(bubble.mine ? Color.accentColor : Color.secondary.opacity(0.18))
@@ -212,5 +267,49 @@ struct ChatView: View {
             }
             if !bubble.mine { Spacer(minLength: 40) }
         }
+    }
+
+    @ViewBuilder
+    private func mediaView(_ url: URL) -> some View {
+        if ["mp4", "mov"].contains(url.pathExtension.lowercased()) {
+            LoopingVideoView(url: url)
+                .frame(maxWidth: 260)
+                .aspectRatio(3/4, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+        } else if let img = UIImage(contentsOfFile: url.path) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFit()
+                .frame(maxWidth: 260)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+    }
+}
+
+struct LoopingVideoView: UIViewRepresentable {
+    let url: URL
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let item = AVPlayerItem(url: url)
+        let player = AVQueuePlayer(playerItem: item)
+        player.isMuted = true
+        let looper = AVPlayerLooper(player: player, templateItem: item)
+        context.coordinator.looper = looper
+        context.coordinator.player = player
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resizeAspectFill
+        view.layer.addSublayer(layer)
+        context.coordinator.layer = layer
+        player.play()
+        return view
+    }
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.layer?.frame = view.bounds
+    }
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator {
+        var player: AVQueuePlayer?
+        var looper: AVPlayerLooper?
+        var layer: AVPlayerLayer?
     }
 }
