@@ -270,7 +270,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb6（動画表示の修正）")
+                        Text("kb6（動画と送信の修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
