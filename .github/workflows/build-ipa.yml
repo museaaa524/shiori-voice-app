@@ -35,6 +35,12 @@ jobs:
           print("patched V5Tokenizer.render")
           PY
 
+      - name: Apply Phase-2 chat patch
+        run: |
+          python3 App/apply_patch.py \
+            upstream/Examples/IrodoriV5Trial \
+            upstream/Examples/IrodoriV5Trial.xcodeproj/project.pbxproj
+
       - name: Select newest Xcode
         run: |
           XCODE=$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -1)
