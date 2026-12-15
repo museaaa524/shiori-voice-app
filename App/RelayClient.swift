@@ -1,0 +1,76 @@
+import Foundation
+import CryptoKit
+
+// Encrypted relay transport over a public ntfy instance.
+// Payloads are AES-256-GCM encrypted with a pairing key the user pastes once;
+// the relay only ever sees ciphertext and unguessable topic names.
+struct RelayCrypto {
+    let key: SymmetricKey
+
+    init?(base64: String) {
+        let trimmed = base64.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let data = Data(base64Encoded: trimmed), data.count == 32 else { return nil }
+        key = SymmetricKey(data: data)
+    }
+
+    func topic(_ name: String) -> String {
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(name.utf8), using: key)
+        let hex = mac.map { String(format: "%02x", $0) }.joined()
+        return "shiori-" + String(hex.prefix(32))
+    }
+
+    func encrypt(_ object: [String: Any]) -> String? {
+        guard let plain = try? JSONSerialization.data(withJSONObject: object),
+              let sealed = try? AES.GCM.seal(plain, using: key),
+              let combined = sealed.combined else { return nil }
+        return combined.base64EncodedString()
+    }
+
+    func decrypt(_ base64: String) -> [String: Any]? {
+        guard let data = Data(base64Encoded: base64.trimmingCharacters(in: .whitespacesAndNewlines)),
+              let box = try? AES.GCM.SealedBox(combined: data),
+              let plain = try? AES.GCM.open(box, using: key),
+              let obj = try? JSONSerialization.jsonObject(with: plain) as? [String: Any] else { return nil }
+        return obj
+    }
+}
+
+final class RelayClient {
+    static let host = "ntfy.envs.net"
+    let crypto: RelayCrypto
+
+    init(crypto: RelayCrypto) { self.crypto = crypto }
+
+    func postUp(_ object: [String: Any]) async {
+        guard let body = crypto.encrypt(object),
+              let url = URL(string: "https://\(Self.host)/\(crypto.topic("up"))") else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.httpBody = Data(body.utf8)
+        _ = try? await URLSession.shared.data(for: req)
+    }
+
+    // Streams decrypted down-topic messages until cancelled.
+    func streamDown(onMessage: @escaping ([String: Any]) -> Void) async {
+        guard let url = URL(string: "https://\(Self.host)/\(crypto.topic("down"))/sse") else { return }
+        while !Task.isCancelled {
+            do {
+                let (bytes, _) = try await URLSession.shared.bytes(from: url)
+                for try await line in bytes.lines {
+                    if Task.isCancelled { return }
+                    guard line.hasPrefix("data:") else { continue }
+                    let json = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+                    guard let data = json.data(using: .utf8),
+                          let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                          ev["event"] as? String == "message",
+                          let body = ev["message"] as? String,
+                          let msg = crypto.decrypt(body) else { continue }
+                    onMessage(msg)
+                }
+            } catch {
+                if Task.isCancelled { return }
+            }
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+        }
+    }
+}
