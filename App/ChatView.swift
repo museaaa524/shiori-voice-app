@@ -230,12 +230,15 @@ struct ChatView: View {
                         withAnimation { inputExpanded = false }
                     } label: {
                         Image(systemName: "keyboard.chevron.compact.down")
+                            .font(.title3)
+                            .padding(8)
+                            .background(Color.accentColor.opacity(0.15), in: Circle())
                     }
                     TextField("詩織に話しかける", text: $chat.input, axis: .vertical)
                         .textFieldStyle(.roundedBorder)
                         .lineLimit(1...4)
                         .focused($inputFocused)
-                    Button("送信") { chat.send() }
+                    Button("送信") { chat.send(); inputFocused = false }
                         .disabled(!chat.hasKey || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(10)
