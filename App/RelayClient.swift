@@ -35,11 +35,25 @@ struct RelayCrypto {
     }
 }
 
-final class RelayClient {
+// Down-stream: SSE push via URLSessionDataDelegate (delivers as messages
+// arrive), with a slow poll as backstop. Both paths dedupe by message id.
+final class RelayClient: NSObject, URLSessionDataDelegate {
     static let host = "ntfy.envs.net"
     let crypto: RelayCrypto
 
-    init(crypto: RelayCrypto) { self.crypto = crypto }
+    private var onMessage: (([String: Any]) -> Void)?
+    private var seen = Set<String>()
+    private var since = String(Int(Date().timeIntervalSince1970) - 300)
+    private let lock = NSLock()
+    private var buffer = Data()
+    private var sseTask: URLSessionDataTask?
+    private var session: URLSession?
+    private var stopped = false
+
+    init(crypto: RelayCrypto) {
+        self.crypto = crypto
+        super.init()
+    }
 
     func postUp(_ object: [String: Any]) async {
         guard let body = crypto.encrypt(object),
@@ -60,31 +74,83 @@ final class RelayClient {
         }
     }
 
-    // Polls the down topic for decrypted messages until cancelled.
-    // (SSE streaming proved unreliable on device; short polling with
-    // ntfy's since cursor is simple and catches up after gaps.)
     func streamDown(onMessage: @escaping ([String: Any]) -> Void) async {
-        var since = String(Int(Date().timeIntervalSince1970) - 300)
-        var seen = Set<String>()
+        self.onMessage = onMessage
+        let config = URLSessionConfiguration.default
+        config.timeoutIntervalForRequest = 3600
+        config.timeoutIntervalForResource = 86400
+        session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        startSSE()
+        // Backstop poll: catches anything SSE missed (reconnect gaps).
         while !Task.isCancelled {
-            let urlString = "https://\(Self.host)/\(crypto.topic("down"))/json?poll=1&since=\(since)"
-            if let url = URL(string: urlString),
-               let (data, _) = try? await URLSession.shared.data(from: url),
-               let text = String(data: data, encoding: .utf8) {
-                for line in text.split(separator: "\n") {
-                    guard let lineData = line.data(using: .utf8),
-                          let ev = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any],
-                          ev["event"] as? String == "message",
-                          let id = ev["id"] as? String,
-                          !seen.contains(id),
-                          let body = ev["message"] as? String,
-                          let msg = crypto.decrypt(body) else { continue }
-                    seen.insert(id)
-                    since = id
-                    onMessage(msg)
-                }
-            }
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            await pollOnce()
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+        }
+        stopped = true
+        sseTask?.cancel()
+        session?.invalidateAndCancel()
+    }
+
+    private func startSSE() {
+        guard !stopped, let session,
+              let url = URL(string: "https://\(Self.host)/\(crypto.topic("down"))/sse") else { return }
+        var req = URLRequest(url: url)
+        req.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        sseTask = session.dataTask(with: req)
+        sseTask?.resume()
+    }
+
+    private func handleEventLine(_ line: String) {
+        guard line.hasPrefix("data:") else { return }
+        let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        guard let data = json.data(using: .utf8),
+              let ev = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
+        deliver(ev)
+    }
+
+    private func deliver(_ ev: [String: Any]) {
+        guard ev["event"] as? String == "message",
+              let id = ev["id"] as? String,
+              let body = ev["message"] as? String,
+              let msg = crypto.decrypt(body) else { return }
+        lock.lock()
+        let fresh = !seen.contains(id)
+        if fresh { seen.insert(id); since = id }
+        lock.unlock()
+        if fresh { onMessage?(msg) }
+    }
+
+    private func pollOnce() async {
+        lock.lock(); let cursor = since; lock.unlock()
+        let urlString = "https://\(Self.host)/\(crypto.topic("down"))/json?poll=1&since=\(cursor)"
+        guard let url = URL(string: urlString),
+              let (data, _) = try? await URLSession.shared.data(from: url),
+              let text = String(data: data, encoding: .utf8) else { return }
+        for line in text.split(separator: "\n") {
+            guard let lineData = line.data(using: .utf8),
+                  let ev = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] else { continue }
+            deliver(ev)
+        }
+    }
+
+    // MARK: URLSessionDataDelegate (SSE)
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        lock.lock()
+        buffer.append(data)
+        var lines: [String] = []
+        while let nl = buffer.firstIndex(of: 0x0A) {
+            let lineData = buffer[buffer.startIndex..<nl]
+            if let line = String(data: Data(lineData), encoding: .utf8) { lines.append(line) }
+            buffer.removeSubrange(buffer.startIndex...nl)
+        }
+        lock.unlock()
+        for line in lines { handleEventLine(line) }
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !stopped else { return }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 2) { [weak self] in
+            self?.startSSE()
         }
     }
 }
