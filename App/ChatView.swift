@@ -345,7 +345,18 @@ struct ChatView: View {
                     .padding(.vertical, 12)
                 }
                 .background(Color.lineBG)
+                .defaultScrollAnchor(.bottom)
                 .onChange(of: chat.bubbles.count) { _, _ in
+                    if let last = chat.bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
+                }
+                .onChange(of: inputFocused) { _, focused in
+                    if focused, let last = chat.bubbles.last {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                        }
+                    }
+                }
+                .onChange(of: chat.waiting) { _, _ in
                     if let last = chat.bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
@@ -404,7 +415,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb8（LINE風ダーク）")
+                        Text("kb9（キーボードで最新が見える）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
