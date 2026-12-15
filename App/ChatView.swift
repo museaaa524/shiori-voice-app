@@ -221,6 +221,7 @@ struct ChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded {
                 inputFocused = false
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
             Divider()
             HStack(spacing: 8) {
@@ -238,6 +239,13 @@ struct ChatView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button { showingKey = true } label: { Image(systemName: "key") }
             }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("閉じる") {
+                    inputFocused = false
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                }
+            }
         }
         .sheet(isPresented: $showingKey) {
             NavigationStack {
@@ -247,6 +255,10 @@ struct ChatView: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                         Text(chat.hasKey ? "キーは有効です。" : "キーが未設定か、形式が違います。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Section("版") {
+                        Text("kb3（キーボード閉じるボタン付き）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("素材パック") {
