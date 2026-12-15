@@ -219,46 +219,19 @@ struct ChatView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .onTapGesture {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            .simultaneousGesture(TapGesture().onEnded {
+                inputFocused = false
+            })
+            Divider()
+            HStack(spacing: 8) {
+                TextField("詩織に話しかける", text: $chat.input, axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+                    .lineLimit(1...4)
+                    .focused($inputFocused)
+                Button("送信") { chat.send(); inputFocused = false }
+                    .disabled(!chat.hasKey || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-            if inputExpanded {
-                Divider()
-                HStack(spacing: 8) {
-                    Button {
-                        inputFocused = false
-                        withAnimation { inputExpanded = false }
-                    } label: {
-                        Image(systemName: "keyboard.chevron.compact.down")
-                            .font(.title3)
-                            .padding(8)
-                            .background(Color.accentColor.opacity(0.15), in: Circle())
-                    }
-                    TextField("詩織に話しかける", text: $chat.input, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(1...4)
-                        .focused($inputFocused)
-                    Button("送信") { chat.send(); inputFocused = false }
-                        .disabled(!chat.hasKey || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
-                .padding(10)
-            }
-        }
-        .overlay(alignment: .bottomTrailing) {
-            if !inputExpanded {
-                Button {
-                    withAnimation { inputExpanded = true }
-                    inputFocused = true
-                } label: {
-                    Image(systemName: "keyboard")
-                        .font(.title3)
-                        .padding(14)
-                        .background(.ultraThinMaterial, in: Circle())
-                        .shadow(radius: 3)
-                }
-                .padding(.trailing, 16)
-                .padding(.bottom, 12)
-            }
+            .padding(10)
         }
         .navigationTitle("詩織と話す")
         .toolbar {
