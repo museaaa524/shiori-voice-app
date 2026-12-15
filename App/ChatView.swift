@@ -13,9 +13,10 @@ struct ChatBubble: Identifiable {
 }
 
 extension Color {
-    static let lineBG = Color(red: 0.549, green: 0.671, blue: 0.847)
+    static let lineBG = Color(red: 0.067, green: 0.067, blue: 0.067)
     static let lineGreen = Color(red: 0.553, green: 0.878, blue: 0.333)
-    static let lineHeader = Color(red: 0.161, green: 0.208, blue: 0.286)
+    static let lineHeader = Color(red: 0.067, green: 0.067, blue: 0.067)
+    static let lineOther = Color(red: 0.173, green: 0.173, blue: 0.180)
 }
 
 // Local media pack (photos/videos) imported once from Files into the app's
@@ -333,8 +334,8 @@ struct ChatView: View {
                                 avatarView(size: 36)
                                 Text("…")
                                     .padding(.horizontal, 12).padding(.vertical, 8)
-                                    .background(Color.white)
-                                    .foregroundStyle(Color.black)
+                                    .background(Color.lineOther)
+                                    .foregroundStyle(Color.white)
                                     .clipShape(RoundedRectangle(cornerRadius: 18))
                                 Spacer()
                             }
@@ -355,10 +356,10 @@ struct ChatView: View {
             })
             HStack(spacing: 8) {
                 TextField("メッセージを入力", text: $chat.input, axis: .vertical)
-                    .foregroundStyle(Color.black)
+                    .foregroundStyle(Color.white)
                     .tint(Color.lineGreen)
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .background(Color.white)
+                    .background(Color.lineOther)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
                     .lineLimit(1...4)
                     .focused($inputFocused)
@@ -373,7 +374,7 @@ struct ChatView: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(Color(red: 0.96, green: 0.96, blue: 0.97))
+            .background(Color.lineBG)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(Color.lineHeader, for: .navigationBar)
@@ -391,7 +392,7 @@ struct ChatView: View {
                 }
             }
         }
-        .preferredColorScheme(.light)
+        .preferredColorScheme(.dark)
         .fullScreenCover(item: $fullscreenMedia) { item in
             MediaFullscreenView(url: item.url)
         }
@@ -406,7 +407,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb8（LINE風・見た目修正）")
+                        Text("kb8（LINE風ダーク）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -486,8 +487,8 @@ struct ChatView: View {
                     HStack(alignment: .bottom, spacing: 4) {
                         Text(bubble.text)
                             .padding(.horizontal, 12).padding(.vertical, 8)
-                            .background(Color.white)
-                            .foregroundStyle(Color.black)
+                            .background(Color.lineOther)
+                            .foregroundStyle(Color.white)
                             .clipShape(RoundedRectangle(cornerRadius: 18))
                         Text(timeLabel(bubble.date)).font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.9))
                     }
