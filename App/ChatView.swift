@@ -381,10 +381,7 @@ struct ChatView: View {
         .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
             ToolbarItem(placement: .navigationBarLeading) {
-                HStack(spacing: 8) {
-                    avatarView(size: 30)
-                    Text("詩織").font(.headline).foregroundStyle(Color.white)
-                }
+                Text("詩織").font(.headline).foregroundStyle(Color.white)
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { showingKey = true } label: {
