@@ -44,10 +44,20 @@ final class RelayClient {
     func postUp(_ object: [String: Any]) async {
         guard let body = crypto.encrypt(object),
               let url = URL(string: "https://\(Self.host)/\(crypto.topic("up"))") else { return }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.httpBody = Data(body.utf8)
-        _ = try? await URLSession.shared.data(for: req)
+        // Retry until the relay accepts it (rate limits / transient drops
+        // must not silently lose the user's message).
+        for attempt in 0..<12 {
+            var req = URLRequest(url: url)
+            req.httpMethod = "POST"
+            req.httpBody = Data(body.utf8)
+            req.timeoutInterval = 10
+            if let (_, resp) = try? await URLSession.shared.data(for: req),
+               let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                return
+            }
+            let wait = min(8.0, 0.5 * pow(2.0, Double(attempt)))
+            try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+        }
     }
 
     // Polls the down topic for decrypted messages until cancelled.
