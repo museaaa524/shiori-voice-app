@@ -216,8 +216,17 @@ struct ChatView: View {
                     if let last = chat.bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
+            .onTapGesture {
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            }
             Divider()
             HStack(spacing: 8) {
+                Button {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                }
                 TextField("詩織に話しかける", text: $chat.input, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
                     .lineLimit(1...4)
