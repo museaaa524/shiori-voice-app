@@ -270,7 +270,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb5（閉じるボタンなし）")
+                        Text("kb6（動画表示の修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -348,30 +348,43 @@ struct ChatView: View {
     }
 }
 
+final class PlayerContainerView: UIView {
+    let playerLayer = AVPlayerLayer()
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        playerLayer.videoGravity = .resizeAspectFill
+        layer.addSublayer(playerLayer)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        playerLayer.frame = bounds
+    }
+}
+
 struct LoopingVideoView: UIViewRepresentable {
     let url: URL
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
-        let item = AVPlayerItem(url: url)
-        let player = AVQueuePlayer(playerItem: item)
+    func makeUIView(context: Context) -> PlayerContainerView {
+        let view = PlayerContainerView()
+        let player = AVQueuePlayer()
         player.isMuted = true
+        player.automaticallyWaitsToMinimizeStalling = false
+        let item = AVPlayerItem(url: url)
         let looper = AVPlayerLooper(player: player, templateItem: item)
         context.coordinator.looper = looper
         context.coordinator.player = player
-        let layer = AVPlayerLayer(player: player)
-        layer.videoGravity = .resizeAspectFill
-        view.layer.addSublayer(layer)
-        context.coordinator.layer = layer
+        view.playerLayer.player = player
         player.play()
         return view
     }
-    func updateUIView(_ view: UIView, context: Context) {
-        context.coordinator.layer?.frame = view.bounds
+    func updateUIView(_ view: PlayerContainerView, context: Context) {
+        if context.coordinator.player?.rate == 0 {
+            context.coordinator.player?.play()
+        }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     final class Coordinator {
         var player: AVQueuePlayer?
         var looper: AVPlayerLooper?
-        var layer: AVPlayerLayer?
     }
 }
