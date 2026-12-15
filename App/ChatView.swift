@@ -417,7 +417,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb10（長押しコピー）")
+                        Text("kb11（すぐ届く方式）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
