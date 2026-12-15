@@ -861,11 +861,11 @@ struct CallView: View {
         }
         .onDisappear { listener.stop() }
         .onReceive(ticker) { _ in seconds += 1 }
-        .onChange(of: listener.partial) { _, partial in
-            // Barge-in: he started talking over her — stop her voice.
-            if chat.speaking && partial.trimmingCharacters(in: .whitespaces).count >= 3 {
-                chat.interruptPlayback()
-            }
+        .onChange(of: chat.speaking) { _, speaking in
+            // Pause the mic while she speaks so her voice is not transcribed;
+            // resume listening when she finishes. (No barge-in, per user.)
+            if speaking { listener.stop() }
+            else if !muted && chat.callActive { listener.start() }
         }
     }
 }
