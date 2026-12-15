@@ -94,6 +94,19 @@ final class ChatModel: ObservableObject {
     private var ackIndex = 0
     private var player: AVAudioPlayer?
     private var playContinuation: CheckedContinuation<Void, Never>?
+    private var playToken = 0
+
+    // Barge-in: the user started speaking over her — stop her voice now.
+    func interruptPlayback() {
+        playToken += 1
+        synthChain?.cancel()
+        synthChain = nil
+        player?.stop()
+        player = nil
+        speaking = false
+        playContinuation?.resume()
+        playContinuation = nil
+    }
 
     init(model: TrialViewModel) {
         self.model = model
@@ -201,7 +214,7 @@ final class ChatModel: ObservableObject {
         if type == "done" { waiting = false; return }
         guard type == "sent" else { return }
         let text = msg["text"] as? String ?? 
-        let style = msg["style"] as? String ?? ""
+        let style = Self.applyEmotionTag(msg["style"] as? String ?? "")""
         let seed = UInt32(truncatingIfNeeded: (msg["seed"] as? NSNumber)?.int64Value ?? 11)
         let media = msg["media"] as? String
         if let media { updateHeat(media: media) }
@@ -224,6 +237,26 @@ final class ChatModel: ObservableObject {
         }
     }
 
+    // Emotion tags: the worker prefixes the style with [tag]; map it to a
+    // concrete delivery caption so her voice shifts per sentence.
+    static func applyEmotionTag(_ style: String) -> String {
+        let tags: [String: String] = [
+            "soft": "やわらかく、近くで囁くように、語尾は静かに落として",
+            "bright": "明るく、少し弾む声で、でも落ち着いて",
+            "shy": "照れたように小さく、息を混ぜて、語尾は弱く",
+            "tease": "少しからかうように、余裕のある低めの声で",
+            "breath": "息を多く混ぜて、重く、押し出すように",
+            "hot": "興奮を抑えきれないように、息を荒く、密度高く",
+            "plead": "おねだりするように、甘く、少し震える声で",
+            "after": "余韻の中で、ゆっくり、静かに、息を長く",
+        ]
+        guard style.hasPrefix("["), let close = style.firstIndex(of: "]") else { return style }
+        let tag = String(style[style.index(after: style.startIndex)..<close])
+        guard let caption = tags[tag] else { return style }
+        let rest = style[style.index(after: close)...].trimmingCharacters(in: .whitespaces)
+        return rest.isEmpty ? caption : caption + "。" + rest
+    }
+
     private func updateHeat(media: String) {
         if media.hasPrefix("f") { heat = 3 }
         else if media.hasPrefix("e") || media.hasPrefix("act-") { heat = 2 }
@@ -233,8 +266,10 @@ final class ChatModel: ObservableObject {
     // (No instant ack: shelf clips play only when the reply itself uses one.)
 
     private func speak(text: String, style: String, seed: UInt32, bubbleIndex: Int) async {
+        let token = playToken
         do {
             let url = try await model.synthesizeChat(text: text, style: style, seed: seed)
+            guard token == playToken else { return }
             if bubbles.indices.contains(bubbleIndex) { bubbles[bubbleIndex].audioURL = url; saveHistory() }
             await play(url)
         } catch {
@@ -452,7 +487,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb12（通話モード）")
+                        Text("kb13（割り込み通話）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -826,11 +861,11 @@ struct CallView: View {
         }
         .onDisappear { listener.stop() }
         .onReceive(ticker) { _ in seconds += 1 }
-        .onChange(of: chat.speaking) { _, speaking in
-            // Pause the mic while she speaks so her voice is not transcribed;
-            // resume listening when she finishes.
-            if speaking { listener.stop() }
-            else if !muted && chat.callActive { listener.start() }
+        .onChange(of: listener.partial) { _, partial in
+            // Barge-in: he started talking over her — stop her voice.
+            if chat.speaking && partial.trimmingCharacters(in: .whitespaces).count >= 3 {
+                chat.interruptPlayback()
+            }
         }
     }
 }
