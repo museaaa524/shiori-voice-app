@@ -290,6 +290,13 @@ struct ChatView: View {
         }
     }
 
+    private func dateLabel(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "ja_JP")
+        f.dateFormat = "M/d(E)"
+        return f.string(from: date)
+    }
+
     private func timeLabel(_ date: Date) -> String {
         let f = DateFormatter()
         f.dateFormat = "H:mm"
@@ -307,6 +314,18 @@ struct ChatView: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 10) {
                         ForEach(Array(chat.bubbles.enumerated()), id: \.element.id) { idx, bubble in
+                            if idx == 0 || !Calendar.current.isDate(bubble.date, inSameDayAs: chat.bubbles[idx - 1].date) {
+                                HStack {
+                                    Spacer()
+                                    Text(dateLabel(bubble.date))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.white)
+                                        .padding(.horizontal, 10).padding(.vertical, 3)
+                                        .background(Color.black.opacity(0.25))
+                                        .clipShape(Capsule())
+                                    Spacer()
+                                }
+                            }
                             bubbleView(bubble, showName: idx == 0 || chat.bubbles[idx - 1].mine).id(bubble.id)
                         }
                         if chat.waiting {
@@ -336,6 +355,8 @@ struct ChatView: View {
             })
             HStack(spacing: 8) {
                 TextField("メッセージを入力", text: $chat.input, axis: .vertical)
+                    .foregroundStyle(Color.black)
+                    .tint(Color.lineGreen)
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(Color.white)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
@@ -355,17 +376,22 @@ struct ChatView: View {
             .background(Color(red: 0.96, green: 0.96, blue: 0.97))
         }
         .navigationBarTitleDisplayMode(.inline)
+        .toolbarBackground(Color.lineHeader, for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .principal) {
+            ToolbarItem(placement: .navigationBarLeading) {
                 HStack(spacing: 8) {
                     avatarView(size: 30)
-                    Text("詩織").font(.headline)
+                    Text("詩織").font(.headline).foregroundStyle(Color.white)
                 }
             }
-            ToolbarItem(placement: .primaryAction) {
-                Button { showingKey = true } label: { Image(systemName: "key") }
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button { showingKey = true } label: {
+                    Image(systemName: "gearshape").foregroundStyle(Color.white)
+                }
             }
         }
+        .preferredColorScheme(.light)
         .fullScreenCover(item: $fullscreenMedia) { item in
             MediaFullscreenView(url: item.url)
         }
@@ -380,7 +406,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb7（LINE風画面）")
+                        Text("kb8（LINE風・見た目修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
