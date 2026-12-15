@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import Speech
 import AVKit
 
 struct ChatBubble: Identifiable {
@@ -78,6 +79,8 @@ final class ChatModel: ObservableObject {
     @Published var bubbles: [ChatBubble] = []
     @Published var input = ""
     @Published var waiting = false
+    @Published var callActive = false
+    @Published var speaking = false
     @Published var connected = false
     @Published var keyText: String {
         didSet { UserDefaults.standard.set(keyText, forKey: "relayKey") }
@@ -163,6 +166,24 @@ final class ChatModel: ObservableObject {
         start()
     }
 
+    func sendCall(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, let crypto = RelayCrypto(base64: keyText) else { return }
+        bubbles.append(ChatBubble(mine: true, text: text))
+        saveHistory()
+        waiting = true
+        // Breath ack: she audibly listens while the reply is composed.
+        let ackPool = ["shelf-breath_soft1", "shelf-breath_soft2", "shelf-breath_mid1"]
+        if let url = MediaStore.url(for: ackPool[ackIndex % ackPool.count]) {
+            ackIndex += 1
+            let previous = synthChain
+            synthChain = Task { await previous?.value; await play(url) }
+        }
+        let id = UUID().uuidString
+        let client = RelayClient(crypto: crypto)
+        Task { await client.postUp(["t": "msg", "id": id, "text": text, "call": true, "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
+    }
+
     func send() {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let crypto = RelayCrypto(base64: keyText) else { return }
@@ -233,11 +254,16 @@ final class ChatModel: ObservableObject {
     private func play(_ url: URL) async {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback, mode: .spokenAudio)
+        if callActive {
+            try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+        } else {
+            try? session.setCategory(.playback, mode: .spokenAudio)
+        }
         try? session.setActive(true)
         #endif
         guard let audio = try? AVAudioPlayer(contentsOf: url) else { return }
         player = audio
+        speaking = true
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             playContinuation = cont
             audio.delegate = PlayerDelegate.shared
@@ -251,6 +277,7 @@ final class ChatModel: ObservableObject {
             }
         }
         player = nil
+        speaking = false
     }
 }
 
@@ -398,11 +425,19 @@ struct ChatView: View {
             }
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button { showingKey = true } label: {
-                    Image(systemName: "gearshape").foregroundStyle(Color.white)
+                    HStack(spacing: 18) {
+                        Button { chat.callActive = true } label: {
+                            Image(systemName: "phone.fill").foregroundStyle(Color.white)
+                        }
+                        Image(systemName: "gearshape").foregroundStyle(Color.white)
+                    }
                 }
             }
         }
         .preferredColorScheme(.dark)
+        .fullScreenCover(isPresented: $chat.callActive) {
+            CallView(chat: chat)
+        }
         .fullScreenCover(item: $fullscreenMedia) { item in
             MediaFullscreenView(url: item.url)
         }
@@ -417,7 +452,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb11（すぐ届く方式）")
+                        Text("kb12（通話モード）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -621,5 +656,181 @@ struct LoopingVideoView: UIViewRepresentable {
     final class Coordinator {
         var player: AVQueuePlayer?
         var looper: AVPlayerLooper?
+    }
+}
+
+// MARK: - Call mode (LINE-style: phone button top-right of chat)
+
+final class SpeechListener: ObservableObject {
+    @Published var partial = ""
+    @Published var listening = false
+    var onFinal: ((String) -> Void)?
+
+    private let engine = AVAudioEngine()
+    private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ja-JP"))
+    private var request: SFSpeechAudioBufferRecognitionRequest?
+    private var task: SFSpeechRecognitionTask?
+    private var silenceTimer: Timer?
+    private var lastPartial = ""
+
+    func start() {
+        guard !listening else { return }
+        SFSpeechRecognizer.requestAuthorization { [weak self] status in
+            guard status == .authorized else { return }
+            DispatchQueue.main.async { self?.begin() }
+        }
+    }
+
+    private func begin() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetooth])
+        try? session.setActive(true)
+        let req = SFSpeechAudioBufferRecognitionRequest()
+        req.shouldReportPartialResults = true
+        if recognizer?.supportsOnDeviceRecognition == true { req.requiresOnDeviceRecognition = true }
+        request = req
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        input.removeTap(onBus: 0)
+        input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+            self?.request?.append(buffer)
+        }
+        engine.prepare()
+        try? engine.start()
+        listening = true
+        partial = ""
+        lastPartial = ""
+        task = recognizer?.recognitionTask(with: req) { [weak self] result, error in
+            guard let self else { return }
+            if let result {
+                let text = result.bestTranscription.formattedString
+                DispatchQueue.main.async {
+                    self.partial = text
+                    if text != self.lastPartial {
+                        self.lastPartial = text
+                        self.armSilenceTimer()
+                    }
+                    if result.isFinal { self.finish() }
+                }
+            }
+            if error != nil { DispatchQueue.main.async { self.finish() } }
+        }
+    }
+
+    private func armSilenceTimer() {
+        silenceTimer?.invalidate()
+        silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { [weak self] _ in
+            self?.finish()
+        }
+    }
+
+    private func finish() {
+        let text = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        stop()
+        if !text.isEmpty { onFinal?(text) }
+    }
+
+    func stop() {
+        silenceTimer?.invalidate()
+        silenceTimer = nil
+        task?.cancel()
+        task = nil
+        request?.endAudio()
+        request = nil
+        if engine.isRunning { engine.stop() }
+        engine.inputNode.removeTap(onBus: 0)
+        listening = false
+    }
+}
+
+struct CallView: View {
+    @ObservedObject var chat: ChatModel
+    @StateObject private var listener = SpeechListener()
+    @State private var muted = false
+    @State private var seconds = 0
+    private let ticker = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
+
+    private var statusText: String {
+        if muted { return "ミュート中" }
+        if chat.speaking { return "詩織が話してる" }
+        if chat.waiting { return "考えてる…" }
+        return "聞いてるよ"
+    }
+    private var lastHerLine: String {
+        chat.bubbles.last(where: { !$0.mine && !$0.text.isEmpty })?.text ?? ""
+    }
+    private var lastMedia: String? {
+        chat.bubbles.last(where: { $0.mediaCode != nil })?.mediaCode
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            VStack(spacing: 14) {
+                Spacer()
+                if let code = lastMedia, let url = MediaStore.url(for: code) {
+                    if url.pathExtension.lowercased() == "mp4" || url.pathExtension.lowercased() == "mov" {
+                        LoopingVideoView(url: url)
+                            .frame(width: 260, height: 346)
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
+                    } else if let img = UIImage(contentsOfFile: url.path) {
+                        Image(uiImage: img).resizable().scaledToFill()
+                            .frame(width: 260, height: 346)
+                            .clipShape(RoundedRectangle(cornerRadius: 20))
+                    }
+                } else if let avatarURL = MediaStore.url(for: "avatar"),
+                          let img = UIImage(contentsOfFile: avatarURL.path) {
+                    Image(uiImage: img).resizable().scaledToFill()
+                        .frame(width: 180, height: 180)
+                        .clipShape(Circle())
+                }
+                Text("詩織").font(.system(size: 22, weight: .semibold)).foregroundStyle(.white)
+                Text(statusText).font(.system(size: 14)).foregroundStyle(.white.opacity(0.75))
+                Text(String(format: "%d:%02d", seconds / 60, seconds % 60))
+                    .font(.system(size: 13)).foregroundStyle(.white.opacity(0.5))
+                if !listener.partial.isEmpty {
+                    Text(listener.partial).font(.system(size: 15)).foregroundStyle(Color.lineGreen)
+                        .multilineTextAlignment(.center).padding(.horizontal, 24)
+                }
+                if !lastHerLine.isEmpty {
+                    Text(lastHerLine).font(.system(size: 16)).foregroundStyle(.white)
+                        .multilineTextAlignment(.center).padding(.horizontal, 24)
+                }
+                Spacer()
+                HStack(spacing: 44) {
+                    Button {
+                        muted.toggle()
+                        if muted { listener.stop() } else { listener.start() }
+                    } label: {
+                        Image(systemName: muted ? "mic.slash.fill" : "mic.fill")
+                            .font(.system(size: 22)).foregroundStyle(.white)
+                            .frame(width: 62, height: 62)
+                            .background(Circle().fill(Color.white.opacity(0.18)))
+                    }
+                    Button {
+                        listener.stop()
+                        chat.callActive = false
+                    } label: {
+                        Image(systemName: "phone.down.fill")
+                            .font(.system(size: 24)).foregroundStyle(.white)
+                            .frame(width: 70, height: 70)
+                            .background(Circle().fill(Color.red))
+                    }
+                }
+                .padding(.bottom, 36)
+            }
+        }
+        .onAppear {
+            listener.onFinal = { text in chat.sendCall(text) }
+            listener.start()
+        }
+        .onDisappear { listener.stop() }
+        .onReceive(ticker) { _ in seconds += 1 }
+        .onChange(of: chat.speaking) { _, speaking in
+            // Pause the mic while she speaks so her voice is not transcribed;
+            // resume listening when she finishes.
+            if speaking { listener.stop() }
+            else if !muted && chat.callActive { listener.start() }
+        }
     }
 }
