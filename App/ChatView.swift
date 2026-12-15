@@ -21,7 +21,7 @@ enum MediaStore {
         return d
     }
     static func url(for code: String) -> URL? {
-        for ext in ["jpg", "jpeg", "png", "mp4", "mov"] {
+        for ext in ["jpg", "jpeg", "png", "mp4", "mov", "mp3", "m4a", "wav"] {
             let u = dir.appendingPathComponent("\(code).\(ext)")
             if FileManager.default.fileExists(atPath: u.path) { return u }
         }
@@ -38,7 +38,7 @@ enum MediaStore {
         let items = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
         for item in items {
             let ext = item.pathExtension.lowercased()
-            guard ["jpg", "jpeg", "png", "mp4", "mov"].contains(ext) else { continue }
+            guard ["jpg", "jpeg", "png", "mp4", "mov", "mp3", "m4a", "wav"].contains(ext) else { continue }
             let dest = dir.appendingPathComponent(item.lastPathComponent)
             try? fm.removeItem(at: dest)
             if (try? fm.copyItem(at: item, to: dest)) != nil { copied += 1 }
@@ -60,6 +60,9 @@ final class ChatModel: ObservableObject {
     private let model: TrialViewModel
     private var streamTask: Task<Void, Never>?
     private var synthChain: Task<Void, Never>?
+    // Conversation heat for instant shelf reactions: 0 soft, 1 mid, 2 hot, 3 afterglow.
+    private var heat = 0
+    private var ackIndex = 0
     private var player: AVAudioPlayer?
     private var playContinuation: CheckedContinuation<Void, Never>?
 
@@ -95,6 +98,7 @@ final class ChatModel: ObservableObject {
         input = ""
         bubbles.append(ChatBubble(mine: true, text: text))
         waiting = true
+        playAck()
         let id = UUID().uuidString
         let client = RelayClient(crypto: crypto)
         Task { await client.postUp(["t": "msg", "id": id, "text": text, "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
@@ -107,12 +111,46 @@ final class ChatModel: ObservableObject {
         let style = msg["style"] as? String ?? ""
         let seed = UInt32(truncatingIfNeeded: (msg["seed"] as? NSNumber)?.int64Value ?? 11)
         let media = msg["media"] as? String
+        if let media { updateHeat(media: media) }
         bubbles.append(ChatBubble(mine: false, text: text, mediaCode: media))
         let index = bubbles.count - 1
         let previous = synthChain
+        if let shelf = msg["shelf"] as? String, let url = MediaStore.url(for: "shelf-\(shelf)") {
+            if bubbles.indices.contains(index) { bubbles[index].audioURL = url }
+            synthChain = Task {
+                await previous?.value
+                await play(url)
+            }
+        } else {
+            synthChain = Task {
+                await previous?.value
+                await speak(text: text, style: style, seed: seed, bubbleIndex: index)
+            }
+        }
+    }
+
+    private func updateHeat(media: String) {
+        if media.hasPrefix("f") { heat = 3 }
+        else if media.hasPrefix("e") || media.hasPrefix("act-") { heat = 2 }
+        else if media.hasPrefix("c") || media.hasPrefix("d") || media.hasPrefix("morph-") { heat = max(heat == 3 ? 0 : heat, 1) }
+    }
+
+    // Instant shelf breath on send, so the wait never feels empty.
+    private func playAck() {
+        let pool: [String]
+        switch heat {
+        case 2: pool = ["breath_hot1", "breath_hot2", "breath_hot3"]
+        case 1: pool = ["breath_mid1", "breath_mid2", "breath_mid3"]
+        case 3: pool = ["after1", "after2", "after3"]
+        default: pool = ["breath_soft1", "breath_soft2", "breath_soft3"]
+        }
+        let id = pool[ackIndex % pool.count]
+        ackIndex += 1
+        guard let url = MediaStore.url(for: "shelf-\(id)") else { return }
+        let previous = synthChain
         synthChain = Task {
             await previous?.value
-            await speak(text: text, style: style, seed: seed, bubbleIndex: index)
+            await play(url)
         }
     }
 
