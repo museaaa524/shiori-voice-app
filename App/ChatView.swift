@@ -215,8 +215,8 @@ final class ChatModel: ObservableObject {
         guard let type = msg["t"] as? String else { return }
         if type == "done" { waiting = false; return }
         guard type == "sent" else { return }
-        let text = msg["text"] as? String ?? 
-        let style = Self.applyEmotionTag(msg["style"] as? String ?? "")""
+        let text = msg["text"] as? String ?? ""
+        let style = Self.applyEmotionTag(msg["style"] as? String ?? "")
         let seed = UInt32(truncatingIfNeeded: (msg["seed"] as? NSNumber)?.int64Value ?? 11)
         let media = msg["media"] as? String
         if let media { updateHeat(media: media) }
