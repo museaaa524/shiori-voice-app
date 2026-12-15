@@ -50,3 +50,19 @@ must_replace(
 
 pbx.write_text(s)
 print("pbxproj patched")
+
+# Call mode needs mic + speech-recognition usage descriptions.
+for plist in trial_dir.rglob("*.plist"):
+    text = plist.read_text()
+    if "NSMicrophoneUsageDescription" in text:
+        continue
+    if "</dict>" not in text:
+        continue
+    addition = (
+        "\t<key>NSMicrophoneUsageDescription</key>\n"
+        "\t<string>詩織との通話であなたの声を聞くためにマイクを使います</string>\n"
+        "\t<key>NSSpeechRecognitionUsageDescription</key>\n"
+        "\t<string>通話の声を文字に変えるために音声認識を使います</string>\n"
+    )
+    plist.write_text(text.replace("</dict>", addition + "</dict>", 1))
+    print("plist keys added:", plist)
