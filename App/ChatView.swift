@@ -9,7 +9,7 @@ struct ChatBubble: Identifiable {
     var audioURL: URL?
     var speaking = false
     var mediaCode: String?
-    let date = Date()
+    var date = Date()
 }
 
 extension Color {
@@ -94,6 +94,51 @@ final class ChatModel: ObservableObject {
     init(model: TrialViewModel) {
         self.model = model
         keyText = UserDefaults.standard.string(forKey: "relayKey") ?? ""
+        bubbles = Self.loadHistory()
+    }
+
+    // Conversation persists across app restarts; only the user's reset clears it.
+    private struct StoredBubble: Codable {
+        var mine: Bool
+        var text: String
+        var mediaCode: String?
+        var audioPath: String?
+        var date: Date
+    }
+    private static var historyURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("chat_history.json")
+    }
+    private static func loadHistory() -> [ChatBubble] {
+        guard let data = try? Data(contentsOf: historyURL),
+              let stored = try? JSONDecoder().decode([StoredBubble].self, from: data) else { return [] }
+        return stored.map { s in
+            var b = ChatBubble(mine: s.mine, text: s.text, mediaCode: s.mediaCode)
+            b.date = s.date
+            if let p = s.audioPath, FileManager.default.fileExists(atPath: p) {
+                b.audioURL = URL(fileURLWithPath: p)
+            }
+            return b
+        }
+    }
+    func saveHistory() {
+        let stored = bubbles.map {
+            StoredBubble(mine: $0.mine, text: $0.text, mediaCode: $0.mediaCode,
+                         audioPath: $0.audioURL?.path, date: $0.date)
+        }
+        if let data = try? JSONEncoder().encode(stored) {
+            try? data.write(to: Self.historyURL, options: .atomic)
+        }
+    }
+    func resetConversation() {
+        bubbles = []
+        waiting = false
+        heat = 0
+        try? FileManager.default.removeItem(at: Self.historyURL)
+        if let crypto = RelayCrypto(base64: keyText) {
+            let client = RelayClient(crypto: crypto)
+            Task { await client.postUp(["t": "reset", "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
+        }
     }
 
     var hasKey: Bool { RelayCrypto(base64: keyText) != nil }
@@ -122,6 +167,7 @@ final class ChatModel: ObservableObject {
         guard !text.isEmpty, let crypto = RelayCrypto(base64: keyText) else { return }
         input = ""
         bubbles.append(ChatBubble(mine: true, text: text))
+        saveHistory()
         waiting = true
         let id = UUID().uuidString
         let client = RelayClient(crypto: crypto)
@@ -137,10 +183,11 @@ final class ChatModel: ObservableObject {
         let media = msg["media"] as? String
         if let media { updateHeat(media: media) }
         bubbles.append(ChatBubble(mine: false, text: text, mediaCode: media))
+        saveHistory()
         let index = bubbles.count - 1
         let previous = synthChain
         if let shelf = msg["shelf"] as? String, let url = MediaStore.url(for: "shelf-\(shelf)") {
-            if bubbles.indices.contains(index) { bubbles[index].audioURL = url }
+            if bubbles.indices.contains(index) { bubbles[index].audioURL = url; saveHistory() }
             synthChain = Task {
                 await previous?.value
                 await play(url)
@@ -164,7 +211,7 @@ final class ChatModel: ObservableObject {
     private func speak(text: String, style: String, seed: UInt32, bubbleIndex: Int) async {
         do {
             let url = try await model.synthesizeChat(text: text, style: style, seed: seed)
-            if bubbles.indices.contains(bubbleIndex) { bubbles[bubbleIndex].audioURL = url }
+            if bubbles.indices.contains(bubbleIndex) { bubbles[bubbleIndex].audioURL = url; saveHistory() }
             await play(url)
         } catch {
             // Keep the text bubble even if synthesis fails.
@@ -219,6 +266,7 @@ struct ChatView: View {
     @FocusState private var inputFocused: Bool
     @State private var importingMedia = false
     @State private var showingModelImporter = false
+    @State private var showingResetConfirm = false
     @State private var mediaCount = MediaStore.count
     @State private var fullscreenMedia: FullscreenMedia?
 
@@ -340,6 +388,11 @@ struct ChatView: View {
                         Text("Models-INT8 フォルダを選ぶと、アプリ内に取り込みます。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    Section("会話") {
+                        Button("会話をリセット", role: .destructive) { showingResetConfirm = true }
+                        Text("会話ログと詩織の記憶（直近の流れ）を消して、最初から始めます。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Section("素材パック") {
                         Button("素材フォルダを取り込む") { importingMedia = true }
                         Text("取り込み済み: \(mediaCount) 件")
@@ -357,6 +410,15 @@ struct ChatView: View {
                         ModelImport.importFolder(url)
                         model.refreshModels()
                     }
+                }
+                .confirmationDialog("会話をリセットしますか？", isPresented: $showingResetConfirm, titleVisibility: .visible) {
+                    Button("リセットする", role: .destructive) {
+                        chat.resetConversation()
+                        showingKey = false
+                    }
+                    Button("やめる", role: .cancel) {}
+                } message: {
+                    Text("会話ログが消えて、詩織との会話が最初からになります。")
                 }
                 .navigationTitle("設定")
                 .toolbar {
