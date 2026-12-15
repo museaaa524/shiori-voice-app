@@ -487,7 +487,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb13（割り込み通話）")
+                        Text("kb12（通話モード）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
