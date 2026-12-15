@@ -178,13 +178,15 @@ final class ChatModel: ObservableObject {
     private func handle(_ msg: [String: Any]) {
         guard let type = msg["t"] as? String else { return }
         if type == "done" { waiting = false; return }
-        guard type == "sent", let text = msg["text"] as? String else { return }
+        guard type == "sent" else { return }
+        let text = msg["text"] as? String ?? 
         let style = msg["style"] as? String ?? ""
         let seed = UInt32(truncatingIfNeeded: (msg["seed"] as? NSNumber)?.int64Value ?? 11)
         let media = msg["media"] as? String
         if let media { updateHeat(media: media) }
         bubbles.append(ChatBubble(mine: false, text: text, mediaCode: media))
         saveHistory()
+        if text.isEmpty { return }
         let index = bubbles.count - 1
         let previous = synthChain
         if let shelf = msg["shelf"] as? String, let url = MediaStore.url(for: "shelf-\(shelf)") {
@@ -493,11 +495,13 @@ struct ChatView: View {
                             .onTapGesture { fullscreenMedia = FullscreenMedia(url: url) }
                     }
                     HStack(alignment: .bottom, spacing: 4) {
+                        if !bubble.text.isEmpty {
                         Text(bubble.text)
                             .padding(.horizontal, 12).padding(.vertical, 8)
                             .background(Color.lineOther)
                             .foregroundStyle(Color.white)
                             .clipShape(RoundedRectangle(cornerRadius: 18))
+                        }
                         Text(timeLabel(bubble.date)).font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.9))
                     }
                     if bubble.audioURL != nil {
