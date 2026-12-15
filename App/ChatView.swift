@@ -258,13 +258,6 @@ struct ChatView: View {
             ToolbarItem(placement: .primaryAction) {
                 Button { showingKey = true } label: { Image(systemName: "key") }
             }
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("閉じる") {
-                    inputFocused = false
-                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-                }
-            }
         }
         .sheet(isPresented: $showingKey) {
             NavigationStack {
@@ -277,7 +270,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb4（モデル取り込み付き）")
+                        Text("kb5（閉じるボタンなし）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
