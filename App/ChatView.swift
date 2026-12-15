@@ -417,7 +417,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb9（キーボードで最新が見える）")
+                        Text("kb10（長押しコピー）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -501,6 +501,9 @@ struct ChatView: View {
                             .background(Color.lineOther)
                             .foregroundStyle(Color.white)
                             .clipShape(RoundedRectangle(cornerRadius: 18))
+                            .contextMenu {
+                                Button { UIPasteboard.general.string = bubble.text } label: { Label("コピー", systemImage: "doc.on.doc") }
+                            }
                         }
                         Text(timeLabel(bubble.date)).font(.system(size: 10)).foregroundStyle(Color.white.opacity(0.9))
                     }
