@@ -613,6 +613,9 @@ struct ChatView: View {
                     .background(Color.lineGreen)
                     .foregroundStyle(Color.black)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
+                    .contextMenu {
+                        Button { UIPasteboard.general.string = bubble.text } label: { Label("コピー", systemImage: "doc.on.doc") }
+                    }
             }
         } else {
             HStack(alignment: .top, spacing: 6) {
