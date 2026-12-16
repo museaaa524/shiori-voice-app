@@ -269,13 +269,21 @@ final class ChatModel: ObservableObject {
 
     private func speak(text: String, style: String, seed: UInt32, bubbleIndex: Int) async {
         let token = playToken
-        do {
-            let url = try await model.synthesizeChat(text: text, style: style, seed: seed)
-            guard token == playToken else { return }
-            if bubbles.indices.contains(bubbleIndex) { bubbles[bubbleIndex].audioURL = url; saveHistory() }
-            await play(url)
-        } catch {
-            // Keep the text bubble even if synthesis fails.
+        // The engine can throw while the model is still warming up right after
+        // the app opens; retry instead of silently dropping the voice.
+        if model.ready && !model.warmed { model.preload() }
+        for attempt in 0..<4 {
+            do {
+                let url = try await model.synthesizeChat(text: text, style: style, seed: seed)
+                guard token == playToken else { return }
+                if bubbles.indices.contains(bubbleIndex) { bubbles[bubbleIndex].audioURL = url; saveHistory() }
+                await play(url)
+                return
+            } catch {
+                if attempt == 3 { return } // keep the text bubble
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                guard token == playToken else { return }
+            }
         }
     }
 
@@ -548,7 +556,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb13（送信で畳まない）")
+                        Text("kb14（声の取りこぼし修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
