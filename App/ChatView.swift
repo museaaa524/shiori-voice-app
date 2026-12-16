@@ -91,7 +91,6 @@ final class ChatModel: ObservableObject {
     private var synthChain: Task<Void, Never>?
     // Conversation heat for instant shelf reactions: 0 soft, 1 mid, 2 hot, 3 afterglow.
     private var heat = 0
-    private var ackIndex = 0
     private var player: AVAudioPlayer?
     private var playContinuation: CheckedContinuation<Void, Never>?
     private var playToken = 0
@@ -193,18 +192,8 @@ final class ChatModel: ObservableObject {
         bubbles.append(ChatBubble(mine: true, text: text))
         saveHistory()
         waiting = true
-        // Breath ack: she audibly listens while the reply is composed.
-        let ackPool = ["shelf-breath_soft1", "shelf-breath_soft2", "shelf-breath_mid1"]
-        if let url = MediaStore.url(for: ackPool[ackIndex % ackPool.count]) {
-            ackIndex += 1
-            let previous = synthChain
-            let token = playToken
-            synthChain = Task {
-                await previous?.value
-                guard token == playToken else { return }
-                await play(url)
-            }
-        }
+        // No breath ack: the full-volume breath clip after every utterance
+        // read as a burst of noise (user, 2026-12-17). Status text covers it.
         let id = UUID().uuidString
         activeReqs.insert(id)
         let client = RelayClient(crypto: crypto)
@@ -585,7 +574,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb16（送信後の文字残り・キーボード修正）")
+                        Text("kb17（通話のノイズ修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -801,6 +790,9 @@ final class SpeechListener: ObservableObject {
     @Published var partial = ""
     @Published var listening = false
     var onFinal: ((String) -> Void)?
+    // While she speaks, drop mic buffers so her voice never reaches the
+    // recognizer even in the gap before the engine stops.
+    var shouldAccept: () -> Bool = { true }
 
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ja-JP"))
@@ -829,7 +821,8 @@ final class SpeechListener: ObservableObject {
         let format = input.outputFormat(forBus: 0)
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.request?.append(buffer)
+            guard let self, self.shouldAccept() else { return }
+            self.request?.append(buffer)
         }
         engine.prepare()
         try? engine.start()
@@ -966,6 +959,7 @@ struct CallView: View {
         }
         .onAppear {
             listener.onFinal = { text in chat.sendCall(text) }
+            listener.shouldAccept = { !chat.speaking }
             listener.start()
         }
         .onDisappear { listener.stop() }
