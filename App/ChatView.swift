@@ -393,7 +393,7 @@ struct ChatView: View {
     @StateObject private var chat: ChatModel
     @State private var showingKey = false
     @State private var inputExpanded = true
-    @FocusState private var inputFocused: Bool
+    @State private var inputFocused: Bool = false
     @State private var importingMedia = false
     @State private var showingModelImporter = false
     @State private var showingResetConfirm = false
