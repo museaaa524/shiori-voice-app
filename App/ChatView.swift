@@ -325,6 +325,69 @@ private final class PlayerDelegate: NSObject, AVAudioPlayerDelegate {
     func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) { onFinish?() }
 }
 
+// UITextView-backed composer. SwiftUI's TextField dropped the first kana out of
+// IME composition on this screen; UITextView keeps marked text intact.
+struct ComposerTextView: UIViewRepresentable {
+    @Binding var text: String
+    @Binding var focused: Bool
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextView {
+        let tv = UITextView()
+        tv.delegate = context.coordinator
+        tv.font = .preferredFont(forTextStyle: .body)
+        tv.textColor = .white
+        tv.tintColor = UIColor(red: 0.35, green: 0.85, blue: 0.45, alpha: 1)
+        tv.backgroundColor = .clear
+        tv.isScrollEnabled = false
+        tv.textContainerInset = UIEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+        tv.textContainer.lineFragmentPadding = 0
+        let ph = UILabel()
+        ph.text = "メッセージを入力"
+        ph.font = tv.font
+        ph.textColor = UIColor(white: 1, alpha: 0.35)
+        ph.translatesAutoresizingMaskIntoConstraints = false
+        ph.tag = 99
+        tv.addSubview(ph)
+        NSLayoutConstraint.activate([
+            ph.leadingAnchor.constraint(equalTo: tv.leadingAnchor),
+            ph.topAnchor.constraint(equalTo: tv.topAnchor, constant: 6),
+        ])
+        return tv
+    }
+
+    func updateUIView(_ tv: UITextView, context: Context) {
+        context.coordinator.parent = self
+        if tv.markedTextRange == nil && tv.text != text {
+            tv.text = text
+        }
+        tv.viewWithTag(99)?.isHidden = !tv.text.isEmpty
+        if focused && !tv.isFirstResponder {
+            DispatchQueue.main.async { tv.becomeFirstResponder() }
+        } else if !focused && tv.isFirstResponder {
+            DispatchQueue.main.async { tv.resignFirstResponder() }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView tv: UITextView, context: Context) -> CGSize? {
+        let width = proposal.width ?? 200
+        let fit = tv.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
+        return CGSize(width: width, height: min(max(fit.height, 34), 110))
+    }
+
+    final class Coordinator: NSObject, UITextViewDelegate {
+        var parent: ComposerTextView
+        init(_ parent: ComposerTextView) { self.parent = parent }
+        func textViewDidChange(_ tv: UITextView) {
+            parent.text = tv.text
+            tv.viewWithTag(99)?.isHidden = !tv.text.isEmpty
+        }
+        func textViewDidBeginEditing(_ tv: UITextView) { parent.focused = true }
+        func textViewDidEndEditing(_ tv: UITextView) { parent.focused = false }
+    }
+}
+
 struct ChatView: View {
     @ObservedObject var model: TrialViewModel
     @StateObject private var chat: ChatModel
@@ -432,14 +495,10 @@ struct ChatView: View {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             })
             HStack(spacing: 8) {
-                TextField("メッセージを入力", text: $chat.input, axis: .vertical)
-                    .foregroundStyle(Color.white)
-                    .tint(Color.lineGreen)
-                    .padding(.horizontal, 12).padding(.vertical, 8)
+                ComposerTextView(text: $chat.input, focused: $inputFocused)
+                    .padding(.horizontal, 12).padding(.vertical, 4)
                     .background(Color.lineOther)
                     .clipShape(RoundedRectangle(cornerRadius: 20))
-                    .lineLimit(1...4)
-                    .focused($inputFocused)
                 Button {
                     chat.send()
                 } label: {
