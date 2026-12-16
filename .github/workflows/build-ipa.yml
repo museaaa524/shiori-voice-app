@@ -66,12 +66,12 @@ jobs:
           echo "App: $APP"
           mkdir -p Payload
           cp -R "$APP" Payload/
-          zip -qry IrodoriV5Trial-kb14.ipa Payload
-          ls -lh IrodoriV5Trial-kb14.ipa
+          zip -qry IrodoriV5Trial-kb15.ipa Payload
+          ls -lh IrodoriV5Trial-kb15.ipa
 
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IrodoriV5Trial-kb14
-          path: IrodoriV5Trial-kb14.ipa
+          name: IrodoriV5Trial-kb15
+          path: IrodoriV5Trial-kb15.ipa
           retention-days: 14
