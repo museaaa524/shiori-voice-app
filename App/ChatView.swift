@@ -441,7 +441,7 @@ struct ChatView: View {
                     .lineLimit(1...4)
                     .focused($inputFocused)
                 Button {
-                    chat.send(); inputFocused = false
+                    chat.send()
                 } label: {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.system(size: 30))
@@ -489,7 +489,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb12（通話モード）")
+                        Text("kb13（送信で畳まない）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
