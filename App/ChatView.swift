@@ -384,7 +384,12 @@ struct ComposerTextView: UIViewRepresentable {
 
     func updateUIView(_ tv: UITextView, context: Context) {
         context.coordinator.parent = self
-        if tv.markedTextRange == nil && tv.text != text {
+        // After send, the binding is empty: clear for real even if an IME
+        // conversion was still marked, or the sent text stays in the field.
+        if text.isEmpty && !tv.text.isEmpty {
+            tv.unmarkText()
+            tv.text = ""
+        } else if tv.markedTextRange == nil && tv.text != text {
             tv.text = text
         }
         tv.viewWithTag(99)?.isHidden = !tv.text.isEmpty
@@ -513,8 +518,15 @@ struct ChatView: View {
                 .onChange(of: chat.waiting) { _, _ in
                     if let last = chat.bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
                 }
+                .onChange(of: chat.bubbles.count) { _, _ in
+                    if let last = chat.bubbles.last {
+                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
+                    }
+                }
             }
-            .scrollDismissesKeyboard(.interactively)
+            // Interactive dismissal also fired on programmatic scrolls after
+            // send, folding the keyboard; tap-outside below handles folding.
+            .scrollDismissesKeyboard(.never)
             .simultaneousGesture(TapGesture().onEnded {
                 inputFocused = false
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -573,7 +585,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb15（リセットで声も止まる）")
+                        Text("kb16（送信後の文字残り・キーボード修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
