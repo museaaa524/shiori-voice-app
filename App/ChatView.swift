@@ -95,6 +95,9 @@ final class ChatModel: ObservableObject {
     private var player: AVAudioPlayer?
     private var playContinuation: CheckedContinuation<Void, Never>?
     private var playToken = 0
+    // Requests sent in the current conversation; reset clears this so late
+    // sentences from a pre-reset request are ignored instead of playing.
+    private var activeReqs: Set<String> = []
 
     // Barge-in: the user started speaking over her — stop her voice now.
     func interruptPlayback() {
@@ -148,6 +151,9 @@ final class ChatModel: ObservableObject {
         }
     }
     func resetConversation() {
+        // Stop any voice still synthesizing or playing from before the reset.
+        interruptPlayback()
+        activeReqs.removeAll()
         bubbles = []
         waiting = false
         heat = 0
@@ -192,9 +198,15 @@ final class ChatModel: ObservableObject {
         if let url = MediaStore.url(for: ackPool[ackIndex % ackPool.count]) {
             ackIndex += 1
             let previous = synthChain
-            synthChain = Task { await previous?.value; await play(url) }
+            let token = playToken
+            synthChain = Task {
+                await previous?.value
+                guard token == playToken else { return }
+                await play(url)
+            }
         }
         let id = UUID().uuidString
+        activeReqs.insert(id)
         let client = RelayClient(crypto: crypto)
         Task { await client.postUp(["t": "msg", "id": id, "text": text, "call": true, "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
     }
@@ -207,12 +219,15 @@ final class ChatModel: ObservableObject {
         saveHistory()
         waiting = true
         let id = UUID().uuidString
+        activeReqs.insert(id)
         let client = RelayClient(crypto: crypto)
         Task { await client.postUp(["t": "msg", "id": id, "text": text, "ts": Int(Date().timeIntervalSince1970 * 1000)]) }
     }
 
     private func handle(_ msg: [String: Any]) {
         guard let type = msg["t"] as? String else { return }
+        // Ignore sentences for requests from before a reset (or unknown ids).
+        if let rid = msg["id"] as? String, !activeReqs.contains(rid) { return }
         if type == "done" { waiting = false; return }
         guard type == "sent" else { return }
         let text = msg["text"] as? String ?? ""
@@ -227,8 +242,10 @@ final class ChatModel: ObservableObject {
         let previous = synthChain
         if let shelf = msg["shelf"] as? String, let url = MediaStore.url(for: "shelf-\(shelf)") {
             if bubbles.indices.contains(index) { bubbles[index].audioURL = url; saveHistory() }
+            let token = playToken
             synthChain = Task {
                 await previous?.value
+                guard token == playToken else { return }
                 await play(url)
             }
         } else {
@@ -556,7 +573,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb14（声の取りこぼし修正）")
+                        Text("kb15（リセットで声も止まる）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
