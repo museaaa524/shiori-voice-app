@@ -375,9 +375,16 @@ struct ComposerTextView: UIViewRepresentable {
         context.coordinator.parent = self
         // After send, the binding is empty: clear for real even if an IME
         // conversion was still marked, or the sent text stays in the field.
+        // Setting tv.text directly does not stick during Japanese IME
+        // composition (the marked text returns); replace() over the whole
+        // range goes through the input system and ends composition.
         if text.isEmpty && !tv.text.isEmpty {
-            tv.unmarkText()
-            tv.text = ""
+            if let range = tv.textRange(from: tv.beginningOfDocument, to: tv.endOfDocument) {
+                tv.replace(range, withText: "")
+            } else {
+                tv.unmarkText()
+                tv.text = ""
+            }
         } else if tv.markedTextRange == nil && tv.text != text {
             tv.text = text
         }
@@ -504,14 +511,10 @@ struct ChatView: View {
                         }
                     }
                 }
-                .onChange(of: chat.waiting) { _, _ in
-                    if let last = chat.bubbles.last { proxy.scrollTo(last.id, anchor: .bottom) }
-                }
-                .onChange(of: chat.bubbles.count) { _, _ in
-                    if let last = chat.bubbles.last {
-                        withAnimation { proxy.scrollTo(last.id, anchor: .bottom) }
-                    }
-                }
+                // (kb18) duplicate scroll triggers removed: three scrollTo
+                // calls per new bubble caused overlapping-layout glitches
+                // mid-animation. The single bubbles.count handler above
+                // plus inputFocused cover new content and keyboard open.
             }
             // Interactive dismissal also fired on programmatic scrolls after
             // send, folding the keyboard; tap-outside below handles folding.
@@ -574,7 +577,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb17（通話のノイズ修正）")
+                        Text("kb18（入力欄の残り修正）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
