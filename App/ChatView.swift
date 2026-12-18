@@ -417,6 +417,8 @@ struct ComposerTextView: UIViewRepresentable {
 
 struct ChatView: View {
     @AppStorage("backchannelsEnabled") private var backchannelsEnabled = true
+    @AppStorage("haasEnabled") private var haasEnabled = true
+    @ObservedObject private var haas = HaasASR.shared
     @ObservedObject var model: TrialViewModel
     @StateObject private var chat: ChatModel
     @State private var showingKey = false
@@ -582,9 +584,28 @@ struct ChatView: View {
                         Toggle("相槌", isOn: $backchannelsEnabled)
                         Text("通話中、話の切れ目で小さく相槌を打つ。")
                             .font(.footnote).foregroundStyle(.secondary)
+                        Toggle("Haas聞き取り", isOn: $haasEnabled)
+                        switch haas.state {
+                        case .absent:
+                            Button("Haasモデルをダウンロード（約666MB）") { haas.download() }
+                            Text("通話の聞き取り精度が上がります。Wi-Fiでのダウンロードがおすすめです。入れるまでは今の聞き取りのままです。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        case .downloading(let p):
+                            ProgressView(value: p) { Text("ダウンロード中… \(Int(p * 100))%") }
+                        case .loading:
+                            Text("Haasモデルを読み込み中…")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        case .ready:
+                            Text("Haasモデル準備完了。通話で使われます。")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        case .failed(let msg):
+                            Button("Haasモデルをダウンロード（約666MB）") { haas.download() }
+                            Text(msg)
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
                     }
                     Section("版") {
-                        Text("kb21（区切り判定と相槌とノイズ対策）")
+                        Text("kb22（Haas聞き取り）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -835,6 +856,7 @@ final class SpeechListener: ObservableObject {
     // recognizer even in the gap before the engine stops.
     var shouldAccept: () -> Bool = { true }
     var backchannelsEnabled = true
+    var haasEnabled = true
 
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ja-JP"))
@@ -859,8 +881,22 @@ final class SpeechListener: ObservableObject {
     private var backchannelIndex = 0
     private let turnQueue = DispatchQueue(label: "smartturn", qos: .userInitiated)
 
+    // kb22: Haas streaming ASR (falls back to Apple Speech when unavailable).
+    private var usingHaas = false
+    private var haasSession: StreamSession?
+    private var haasPending: [Float] = []
+    private var haasStepping = false
+    private var finishing = false
+
     func start() {
         guard !listening else { return }
+        if haasEnabled && HaasASR.shared.ready {
+            AVAudioSession.sharedInstance().requestRecordPermission { [weak self] granted in
+                guard granted else { return }
+                DispatchQueue.main.async { self?.begin() }
+            }
+            return
+        }
         SFSpeechRecognizer.requestAuthorization { [weak self] status in
             guard status == .authorized else { return }
             DispatchQueue.main.async { self?.begin() }
@@ -886,10 +922,16 @@ final class SpeechListener: ObservableObject {
         speechSeconds = 0
         lastSpeechAt = Date()
         backchannelThisPause = false
+        finishing = false
+        usingHaas = haasEnabled && HaasASR.shared.ready
+        haasSession = usingHaas ? HaasASR.shared.makeSession() : nil
+        if usingHaas && haasSession == nil { usingHaas = false }
+        haasPending = []
+        haasStepping = false
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self, self.shouldAccept() else { return }
-            self.request?.append(buffer)
+            if !self.usingHaas { self.request?.append(buffer) }
             self.ingest(buffer)
         }
         startCheckTimer()
@@ -898,6 +940,7 @@ final class SpeechListener: ObservableObject {
         listening = true
         partial = ""
         lastPartial = ""
+        guard !usingHaas else { return }
         task = recognizer?.recognitionTask(with: req) { [weak self] result, error in
             guard let self else { return }
             if let result {
@@ -952,6 +995,31 @@ final class SpeechListener: ObservableObject {
                 self.speechSeconds += Double(n) / 16000.0
                 self.lastSpeechAt = Date()
                 self.backchannelThisPause = false
+            }
+            if self.usingHaas {
+                self.haasPending.append(contentsOf: samples)
+                self.pumpHaas()
+            }
+        }
+    }
+
+    private func pumpHaas() {
+        guard usingHaas, let session = haasSession, !haasStepping else { return }
+        if !haasPending.isEmpty {
+            try? session.push(haasPending)
+            haasPending = []
+        }
+        guard session.ready else { return }
+        haasStepping = true
+        Task { [weak self] in
+            _ = try? await session.step()
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.haasStepping = false
+                if self.usingHaas, self.haasSession === session {
+                    self.partial = session.text
+                }
+                self.pumpHaas()
             }
         }
     }
@@ -1013,6 +1081,23 @@ final class SpeechListener: ObservableObject {
     }
 
     private func finish() {
+        if usingHaas, let session = haasSession {
+            guard !finishing else { return }
+            finishing = true
+            let pending = haasPending
+            let partialSnapshot = partial
+            stop()
+            Task { [weak self] in
+                if !pending.isEmpty { try? session.push(pending) }
+                let flushed = (try? await session.flush()) ?? ""
+                let text = (flushed.isEmpty ? partialSnapshot : flushed)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                DispatchQueue.main.async {
+                    if !text.isEmpty { self?.onFinal?(text) }
+                }
+            }
+            return
+        }
         let text = partial.trimmingCharacters(in: .whitespacesAndNewlines)
         stop()
         if !text.isEmpty { onFinal?(text) }
@@ -1031,6 +1116,9 @@ final class SpeechListener: ObservableObject {
         request = nil
         if engine.isRunning { engine.stop() }
         engine.inputNode.removeTap(onBus: 0)
+        haasSession = nil
+        haasPending = []
+        haasStepping = false
         listening = false
     }
 }
@@ -1038,6 +1126,7 @@ final class SpeechListener: ObservableObject {
 struct CallView: View {
     @ObservedObject var chat: ChatModel
     @AppStorage("backchannelsEnabled") private var backchannelsEnabled = true
+    @AppStorage("haasEnabled") private var haasEnabled = true
     @StateObject private var listener = SpeechListener()
     @State private var muted = false
     @State private var seconds = 0
@@ -1128,8 +1217,13 @@ struct CallView: View {
         }
         .onDisappear { listener.stop() }
         .onReceive(ticker) { _ in seconds += 1 }
-        .onAppear { listener.backchannelsEnabled = backchannelsEnabled }
+        .onAppear {
+            listener.backchannelsEnabled = backchannelsEnabled
+            listener.haasEnabled = haasEnabled
+            HaasASR.shared.loadIfPresent()
+        }
         .onChange(of: backchannelsEnabled) { _, v in listener.backchannelsEnabled = v }
+        .onChange(of: haasEnabled) { _, v in listener.haasEnabled = v }
         .onChange(of: chat.speaking) { _, speaking in
             // Pause the mic while she speaks so her voice is not transcribed;
             // resume listening when she finishes. (No barge-in, per user.)
