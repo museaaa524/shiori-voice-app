@@ -516,7 +516,10 @@ final class TrialViewModel: ObservableObject {
         let url = try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let new = folder.appendingPathComponent("Irodori-\(result.seed)-\(UUID().uuidString.prefix(6)).wav")
-            try result.writeWAV(to: new)
+            // kb21: every synthesized clip gets the noise-bed expander,
+            // not just chat replies (user: always process voice playback).
+            let gated = Self.expandNoiseBed(result.samples, sampleRate: IrodoriV5Audio.sampleRate)
+            try Self.writePCM16WAV(samples: gated, sampleRate: IrodoriV5Audio.sampleRate, to: new)
             return new
         }.value
         if let previous {
