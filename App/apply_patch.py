@@ -17,6 +17,12 @@ for name in ["TrialView.swift", "TrialViewModel.swift", "ChatView.swift", "Relay
     shutil.copyfile(here / name, trial_dir / name)
     print("copied", name)
 
+# kb19: Smart Turn CoreML model (downloaded by CI into App/smart_turn.mlmodelc).
+model_src = here / "smart_turn.mlmodelc"
+assert model_src.is_dir(), "smart_turn.mlmodelc missing (CI download step)"
+shutil.copytree(model_src, trial_dir / "smart_turn.mlmodelc", dirs_exist_ok=True)
+print("copied smart_turn.mlmodelc")
+
 s = pbx.read_text()
 
 def must_replace(old, new):
@@ -35,17 +41,28 @@ must_replace(
     "\t\t51858F570000000000000047 = { isa = PBXBuildFile; fileRef = 51858F570000000000000027; };\n",
     "\t\t51858F570000000000000047 = { isa = PBXBuildFile; fileRef = 51858F570000000000000027; };\n"
     "\t\t51858F570000000000000048 = { isa = PBXBuildFile; fileRef = 51858F570000000000000028; };\n"
-    "\t\t51858F570000000000000049 = { isa = PBXBuildFile; fileRef = 51858F570000000000000029; };\n",
+    "\t\t51858F570000000000000049 = { isa = PBXBuildFile; fileRef = 51858F570000000000000029; };\n"
+    "\t\t51858F570000000000000081 = { isa = PBXBuildFile; fileRef = 51858F570000000000000080; };\n",
+)
+must_replace(
+    "\t\t51858F570000000000000029 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayClient.swift; sourceTree = \"<group>\"; };\n",
+    "\t\t51858F570000000000000029 = { isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RelayClient.swift; sourceTree = \"<group>\"; };\n"
+    "\t\t51858F570000000000000080 = { isa = PBXFileReference; lastKnownFileType = wrapper.mlmodelc; path = smart_turn.mlmodelc; sourceTree = \"<group>\"; };\n",
 )
 # Group children.
 must_replace(
     "51858F570000000000000026, 51858F570000000000000027,); path = IrodoriV5Trial;",
-    "51858F570000000000000026, 51858F570000000000000027, 51858F570000000000000028, 51858F570000000000000029,); path = IrodoriV5Trial;",
+    "51858F570000000000000026, 51858F570000000000000027, 51858F570000000000000028, 51858F570000000000000029, 51858F570000000000000080,); path = IrodoriV5Trial;",
 )
 # Sources build phase.
 must_replace(
     "51858F570000000000000045, 51858F570000000000000047,); runOnlyForDeploymentPostprocessing = 0; };\n\t\t51858F570000000000000007",
     "51858F570000000000000045, 51858F570000000000000047, 51858F570000000000000048, 51858F570000000000000049,); runOnlyForDeploymentPostprocessing = 0; };\n\t\t51858F570000000000000007",
+)
+
+must_replace(
+    "files = (51858F570000000000000046, 51858F570000000000000060, 51858F570000000000000061, 51858F570000000000000062, 51858F570000000000000063,);",
+    "files = (51858F570000000000000046, 51858F570000000000000081, 51858F570000000000000060, 51858F570000000000000061, 51858F570000000000000062, 51858F570000000000000063,);",
 )
 
 pbx.write_text(s)
