@@ -23,6 +23,23 @@ assert model_src.is_dir(), "smart_turn.mlmodelc missing (CI download step)"
 shutil.copytree(model_src, trial_dir / "smart_turn.mlmodelc", dirs_exist_ok=True)
 print("copied smart_turn.mlmodelc")
 
+# kb22: Haas ASR (vendored HaasCoreML sources + manager).
+shutil.copyfile(here / "HaasASR.swift", trial_dir / "HaasASR.swift")
+haas_files = sorted(p.name for p in (here / "HaasCoreML").glob("*.swift"))
+assert len(haas_files) == 15, f"HaasCoreML sources: {haas_files}"
+(trial_dir / "HaasCoreML").mkdir(exist_ok=True)
+for name in haas_files:
+    shutil.copyfile(here / "HaasCoreML" / name, trial_dir / "HaasCoreML" / name)
+print("copied HaasASR.swift + HaasCoreML/", len(haas_files), "files")
+# (ref id, build id, path) triples; ids 0100+/0200+ are unused upstream.
+haas_entries = [("51858F570000000000000100", "51858F570000000000000200", "HaasASR.swift")]
+for i, name in enumerate(haas_files):
+    haas_entries.append((
+        f"51858F570000000000000{101 + i:03d}",
+        f"51858F570000000000000{201 + i:03d}",
+        f"HaasCoreML/{name}",
+    ))
+
 s = pbx.read_text()
 
 def must_replace(old, new):
@@ -63,6 +80,39 @@ must_replace(
 must_replace(
     "files = (51858F570000000000000046, 51858F570000000000000060, 51858F570000000000000061, 51858F570000000000000062, 51858F570000000000000063,);",
     "files = (51858F570000000000000046, 51858F570000000000000081, 51858F570000000000000060, 51858F570000000000000061, 51858F570000000000000062, 51858F570000000000000063,);",
+)
+
+# kb22: register Haas sources (refs after the smart_turn ref, build files
+# after its build file, group children + Sources phase appended).
+haas_refs = "".join(
+    f'\t\t{ref} = {{ isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "{path}"; sourceTree = "<group>"; }};\n'
+    for ref, _, path in haas_entries
+)
+must_replace(
+    "\t\t51858F570000000000000080 = { isa = PBXFileReference; lastKnownFileType = wrapper.mlmodelc; path = smart_turn.mlmodelc; sourceTree = \"<group>\"; };\n",
+    "\t\t51858F570000000000000080 = { isa = PBXFileReference; lastKnownFileType = wrapper.mlmodelc; path = smart_turn.mlmodelc; sourceTree = \"<group>\"; };\n"
+    + haas_refs,
+)
+haas_builds = "".join(
+    f"\t\t{build} = {{ isa = PBXBuildFile; fileRef = {ref}; }};\n"
+    for ref, build, _ in haas_entries
+)
+must_replace(
+    "\t\t51858F570000000000000081 = { isa = PBXBuildFile; fileRef = 51858F570000000000000080; };\n",
+    "\t\t51858F570000000000000081 = { isa = PBXBuildFile; fileRef = 51858F570000000000000080; };\n"
+    + haas_builds,
+)
+must_replace(
+    "51858F570000000000000029, 51858F570000000000000080,); path = IrodoriV5Trial;",
+    "51858F570000000000000029, 51858F570000000000000080, "
+    + ", ".join(ref for ref, _, _ in haas_entries)
+    + ",); path = IrodoriV5Trial;",
+)
+must_replace(
+    "51858F570000000000000048, 51858F570000000000000049,); runOnlyForDeploymentPostprocessing = 0; };",
+    "51858F570000000000000048, 51858F570000000000000049, "
+    + ", ".join(build for _, build, _ in haas_entries)
+    + ",); runOnlyForDeploymentPostprocessing = 0; };",
 )
 
 pbx.write_text(s)
