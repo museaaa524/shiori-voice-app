@@ -87,6 +87,6 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IrodoriV5Trial-kb19-${{ matrix.runner }}
+          name: IrodoriV5Trial-kb20-${{ matrix.runner }}
           path: IrodoriV5Trial-kb17.ipa
           retention-days: 14
