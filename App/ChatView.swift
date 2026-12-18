@@ -1,6 +1,7 @@
 import SwiftUI
 import AVFoundation
 import Speech
+import CoreML
 import AVKit
 
 struct ChatBubble: Identifiable {
@@ -415,6 +416,7 @@ struct ComposerTextView: UIViewRepresentable {
 }
 
 struct ChatView: View {
+    @AppStorage("backchannelsEnabled") private var backchannelsEnabled = true
     @ObservedObject var model: TrialViewModel
     @StateObject private var chat: ChatModel
     @State private var showingKey = false
@@ -576,8 +578,13 @@ struct ChatView: View {
                         Text(chat.hasKey ? "キーは有効です。" : "キーが未設定か、形式が違います。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    Section("通話") {
+                        Toggle("相槌", isOn: $backchannelsEnabled)
+                        Text("通話中、話の切れ目で小さく相槌を打つ。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                     Section("版") {
-                        Text("kb18（入力欄の残り修正）")
+                        Text("kb19（区切り判定と相槌）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
@@ -789,6 +796,37 @@ struct LoopingVideoView: UIViewRepresentable {
 
 // MARK: - Call mode (LINE-style: phone button top-right of chat)
 
+// Smart Turn v3.2 (CoreML): probability that the user's turn is complete,
+// from the last 8 s of 16 kHz audio. Replaces the fixed 1.0 s silence rule
+// in call mode: real endpoints finish in ~0.25 s, mid-sentence pauses keep
+// listening. Falls back to the silence rule when the model is absent.
+final class SmartTurnModel {
+    private let model: MLModel?
+    init() {
+        if let url = Bundle.main.url(forResource: "smart_turn", withExtension: "mlmodelc") {
+            let config = MLModelConfiguration()
+            config.computeUnits = .cpuAndNeuralEngine
+            model = try? MLModel(contentsOf: url, configuration: config)
+        } else {
+            model = nil
+        }
+    }
+    var available: Bool { model != nil }
+    func probability(samples16k: [Float]) -> Float? {
+        guard let model else { return nil }
+        guard let window = try? MLMultiArray(shape: [1, 128000], dataType: .float32) else { return nil }
+        let tail = samples16k.suffix(128000)
+        let offset = 128000 - tail.count
+        let ptr = window.dataPointer.bindMemory(to: Float.self, capacity: 128000)
+        for i in 0..<128000 { ptr[i] = 0 }
+        for (i, v) in tail.enumerated() { ptr[offset + i] = v }
+        guard let provider = try? MLDictionaryFeatureProvider(dictionary: ["audio": window]),
+              let out = try? model.prediction(from: provider),
+              let prob = out.featureValue(for: "probability")?.multiArrayValue else { return nil }
+        return prob[0].floatValue
+    }
+}
+
 final class SpeechListener: ObservableObject {
     @Published var partial = ""
     @Published var listening = false
@@ -796,6 +834,7 @@ final class SpeechListener: ObservableObject {
     // While she speaks, drop mic buffers so her voice never reaches the
     // recognizer even in the gap before the engine stops.
     var shouldAccept: () -> Bool = { true }
+    var backchannelsEnabled = true
 
     private let engine = AVAudioEngine()
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "ja-JP"))
@@ -803,6 +842,22 @@ final class SpeechListener: ObservableObject {
     private var task: SFSpeechRecognitionTask?
     private var silenceTimer: Timer?
     private var lastPartial = ""
+
+    // kb19: turn endpointing + backchannels.
+    private let smartTurn = SmartTurnModel()
+    private var converter: AVAudioConverter?
+    private var targetFormat: AVAudioFormat?
+    private var turnSamples: [Float] = []
+    private var speechSeen = false
+    private var speechSeconds: Double = 0
+    private var lastSpeechAt = Date()
+    private var checkTimer: Timer?
+    private var turnCheckInFlight = false
+    private var backchannelPlayer: AVAudioPlayer?
+    private var lastBackchannelAt = Date.distantPast
+    private var backchannelThisPause = false
+    private var backchannelIndex = 0
+    private let turnQueue = DispatchQueue(label: "smartturn", qos: .userInitiated)
 
     func start() {
         guard !listening else { return }
@@ -822,11 +877,22 @@ final class SpeechListener: ObservableObject {
         request = req
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
+        if let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16000, channels: 1, interleaved: false) {
+            targetFormat = target
+            converter = AVAudioConverter(from: format, to: target)
+        }
+        turnSamples = []
+        speechSeen = false
+        speechSeconds = 0
+        lastSpeechAt = Date()
+        backchannelThisPause = false
         input.removeTap(onBus: 0)
         input.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
             guard let self, self.shouldAccept() else { return }
             self.request?.append(buffer)
+            self.ingest(buffer)
         }
+        startCheckTimer()
         engine.prepare()
         try? engine.start()
         listening = true
@@ -850,10 +916,100 @@ final class SpeechListener: ObservableObject {
     }
 
     private func armSilenceTimer() {
+        // Fallback only (Smart Turn model absent): the pre-kb19 1.0 s rule.
+        guard !smartTurn.available else { return }
         silenceTimer?.invalidate()
         silenceTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { [weak self] _ in
             self?.finish()
         }
+    }
+
+    private func ingest(_ buffer: AVAudioPCMBuffer) {
+        guard let converter, let target = targetFormat else { return }
+        let ratio = 16000.0 / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 1024
+        guard let out = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: capacity) else { return }
+        var err: NSError?
+        let status = converter.convert(to: out, error: &err) { _, outStatus in
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, let ch = out.floatChannelData?[0] else { return }
+        let n = Int(out.frameLength)
+        guard n > 0 else { return }
+        let samples = Array(UnsafeBufferPointer(start: ch, count: n))
+        var sum: Float = 0
+        for v in samples { sum += v * v }
+        let rms = sqrt(sum / Float(n))
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.turnSamples.append(contentsOf: samples)
+            if self.turnSamples.count > 160000 {
+                self.turnSamples.removeFirst(self.turnSamples.count - 160000)
+            }
+            if rms > 0.015 {
+                self.speechSeen = true
+                self.speechSeconds += Double(n) / 16000.0
+                self.lastSpeechAt = Date()
+                self.backchannelThisPause = false
+            }
+        }
+    }
+
+    private func startCheckTimer() {
+        checkTimer?.invalidate()
+        checkTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            self?.checkEndpoint()
+        }
+    }
+
+    private func checkEndpoint() {
+        guard listening, speechSeen, !turnCheckInFlight else { return }
+        let silence = Date().timeIntervalSince(lastSpeechAt)
+        guard silence >= 0.25 else { return }
+        if !smartTurn.available {
+            if silence >= 1.0 { finish() } else { maybeBackchannel(silence: silence, complete: false) }
+            return
+        }
+        turnCheckInFlight = true
+        let samples = turnSamples
+        turnQueue.async { [weak self] in
+            let prob = self?.smartTurn.probability(samples16k: samples)
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.turnCheckInFlight = false
+                guard self.listening, self.speechSeen else { return }
+                let silenceNow = Date().timeIntervalSince(self.lastSpeechAt)
+                guard silenceNow >= 0.25 else { return }
+                if let prob, prob > 0.5 {
+                    self.finish()
+                } else if silenceNow >= 2.5 {
+                    self.finish()
+                } else {
+                    self.maybeBackchannel(silence: silenceNow, complete: false)
+                }
+            }
+        }
+    }
+
+    private func maybeBackchannel(silence: Double, complete: Bool) {
+        guard backchannelsEnabled, !complete else { return }
+        guard speechSeconds >= 3.0, silence >= 0.3, silence <= 0.9 else { return }
+        guard !backchannelThisPause else { return }
+        guard Date().timeIntervalSince(lastBackchannelAt) >= 4.0 else { return }
+        let text = partial
+        let questionish = text.hasSuffix("？") || text.hasSuffix("?") || text.hasSuffix("かな")
+            || text.hasSuffix("だよね") || text.hasSuffix("でしょ")
+        let pool = questionish ? ["bc-hee", "bc-honto"] : ["bc-un", "bc-unun", "bc-sokka", "bc-hee"]
+        let clip = pool[backchannelIndex % pool.count]
+        backchannelIndex += 1
+        guard let url = MediaStore.url(for: "shelf-\(clip)") else { return }
+        backchannelThisPause = true
+        lastBackchannelAt = Date()
+        let player = try? AVAudioPlayer(contentsOf: url)
+        player?.volume = 0.35
+        player?.play()
+        backchannelPlayer = player
     }
 
     private func finish() {
@@ -865,6 +1021,10 @@ final class SpeechListener: ObservableObject {
     func stop() {
         silenceTimer?.invalidate()
         silenceTimer = nil
+        checkTimer?.invalidate()
+        checkTimer = nil
+        backchannelPlayer?.stop()
+        backchannelPlayer = nil
         task?.cancel()
         task = nil
         request?.endAudio()
@@ -877,6 +1037,7 @@ final class SpeechListener: ObservableObject {
 
 struct CallView: View {
     @ObservedObject var chat: ChatModel
+    @AppStorage("backchannelsEnabled") private var backchannelsEnabled = true
     @StateObject private var listener = SpeechListener()
     @State private var muted = false
     @State private var seconds = 0
@@ -967,6 +1128,8 @@ struct CallView: View {
         }
         .onDisappear { listener.stop() }
         .onReceive(ticker) { _ in seconds += 1 }
+        .onAppear { listener.backchannelsEnabled = backchannelsEnabled }
+        .onChange(of: backchannelsEnabled) { _, v in listener.backchannelsEnabled = v }
         .onChange(of: chat.speaking) { _, speaking in
             // Pause the mic while she speaks so her voice is not transcribed;
             // resume listening when she finishes. (No barge-in, per user.)
