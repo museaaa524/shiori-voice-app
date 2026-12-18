@@ -584,7 +584,7 @@ struct ChatView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("版") {
-                        Text("kb19（区切り判定と相槌）")
+                        Text("kb20（区切り判定と相槌とノイズ対策）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
