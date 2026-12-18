@@ -357,8 +357,67 @@ final class TrialViewModel: ObservableObject {
         let folder = clipDirectory.appendingPathComponent("Chat")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("chat-\(UUID().uuidString.prefix(8)).wav")
-        try result.writeWAV(to: url)
+        // kb20: gentle downward expander. The model lays a faint room-noise
+        // bed under her voice; it is obvious in pauses and stops with her
+        // speech. Push quiet frames down ~20 dB while keeping breaths
+        // audible (floor gain 0.08, slow smoothing).
+        let gated = Self.expandNoiseBed(result.samples, sampleRate: IrodoriV5Audio.sampleRate)
+        try Self.writePCM16WAV(samples: gated, sampleRate: IrodoriV5Audio.sampleRate, to: url)
         return url
+    }
+
+    static func expandNoiseBed(_ samples: [Float], sampleRate: Int) -> [Float] {
+        let frame = max(1, sampleRate / 100) // 10 ms
+        let frames = samples.count / frame
+        guard frames > 4 else { return samples }
+        var db = [Float](repeating: -120, count: frames)
+        for f in 0..<frames {
+            var sum: Float = 0
+            for i in (f * frame)..<((f + 1) * frame) { sum += samples[i] * samples[i] }
+            let rms = sqrt(sum / Float(frame))
+            db[f] = rms > 0 ? 20 * log10(rms) : -120
+        }
+        let sorted = db.sorted()
+        let floorDb = sorted[max(0, frames / 10)]
+        let openDb = floorDb + 6
+        var gains = [Float](repeating: 1, count: frames)
+        for f in 0..<frames {
+            let t = (db[f] - openDb) / 18
+            gains[f] = min(1, max(0.08, t))
+        }
+        // Smooth gains (3-frame moving average, twice) to avoid pumping.
+        for _ in 0..<2 {
+            var sm = gains
+            for f in 0..<frames {
+                let a = gains[max(0, f - 1)], b = gains[f], c = gains[min(frames - 1, f + 1)]
+                sm[f] = (a + b + c) / 3
+            }
+            gains = sm
+        }
+        var out = samples
+        for f in 0..<frames {
+            let g = gains[f]
+            for i in (f * frame)..<((f + 1) * frame) { out[i] = samples[i] * g }
+        }
+        return out
+    }
+
+    static func writePCM16WAV(samples: [Float], sampleRate: Int, to url: URL) throws {
+        var data = Data()
+        let byteRate = sampleRate * 2
+        let dataSize = samples.count * 2
+        func append32(_ v: UInt32) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 4)) }
+        func append16(_ v: UInt16) { var x = v.littleEndian; data.append(Data(bytes: &x, count: 2)) }
+        data.append("RIFF".data(using: .ascii)!); append32(UInt32(36 + dataSize))
+        data.append("WAVE".data(using: .ascii)!)
+        data.append("fmt ".data(using: .ascii)!); append32(16); append16(1); append16(1)
+        append32(UInt32(sampleRate)); append32(UInt32(byteRate)); append16(2); append16(16)
+        data.append("data".data(using: .ascii)!); append32(UInt32(dataSize))
+        for v in samples {
+            let c = max(-1, min(1, v))
+            append16(UInt16(bitPattern: Int16(c * 32767)))
+        }
+        try data.write(to: url)
     }
 
     func importReference(_ url: URL) {
