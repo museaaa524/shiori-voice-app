@@ -42,6 +42,14 @@ jobs:
           print("patched V5Tokenizer.render")
           PY
 
+      - name: Fetch Smart Turn CoreML model (kb19 endpointing)
+        run: |
+          mkdir -p App/smart_turn.mlmodelc/analytics App/smart_turn.mlmodelc/weights
+          for f in smart_turn.mlmodelc/coremldata.bin smart_turn.mlmodelc/analytics/coremldata.bin smart_turn.mlmodelc/model.mil smart_turn.mlmodelc/weights/weight.bin; do
+            curl -sL -o App/$f https://huggingface.co/aufklarer/Smart-Turn-v3.2-CoreML/resolve/main/$f
+          done
+          ls -la App/smart_turn.mlmodelc App/smart_turn.mlmodelc/weights
+
       - name: Apply Phase-2 chat patch
         run: |
           python3 App/apply_patch.py \
@@ -79,6 +87,6 @@ jobs:
       - name: Upload IPA artifact
         uses: actions/upload-artifact@v4
         with:
-          name: IrodoriV5Trial-kb18-${{ matrix.runner }}
+          name: IrodoriV5Trial-kb19-${{ matrix.runner }}
           path: IrodoriV5Trial-kb17.ipa
           retention-days: 14
