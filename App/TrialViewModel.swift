@@ -366,7 +366,7 @@ final class TrialViewModel: ObservableObject {
         return url
     }
 
-    static func expandNoiseBed(_ samples: [Float], sampleRate: Int) -> [Float] {
+    nonisolated static func expandNoiseBed(_ samples: [Float], sampleRate: Int) -> [Float] {
         let frame = max(1, sampleRate / 100) // 10 ms
         let frames = samples.count / frame
         guard frames > 4 else { return samples }
@@ -402,7 +402,7 @@ final class TrialViewModel: ObservableObject {
         return out
     }
 
-    static func writePCM16WAV(samples: [Float], sampleRate: Int, to url: URL) throws {
+    nonisolated static func writePCM16WAV(samples: [Float], sampleRate: Int, to url: URL) throws {
         var data = Data()
         let byteRate = sampleRate * 2
         let dataSize = samples.count * 2
