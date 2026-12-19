@@ -99,6 +99,27 @@ final class ChatModel: ObservableObject {
     // sentences from a pre-reset request are ignored instead of playing.
     private var activeReqs: Set<String> = []
 
+    // kb23 display queue: batched sentences arrive together but must still
+    // appear one at a time. The next sentence displays when the previous
+    // sentence's voice starts playing, or 0.8 s after it was displayed,
+    // whichever comes first. The first sentence displays immediately, and
+    // a sentence arriving after the gate has opened displays with no delay.
+    private struct PendingSentence {
+        var text: String
+        var style: String
+        var seed: UInt32
+        var media: String?
+        var shelf: String?
+    }
+    private var displayQueue: [PendingSentence] = []
+    private var lastDisplayedAt: Date?
+    private var lastPlaybackStarted = false
+    private var displayGateToken = 0
+    private var displayTimer: Task<Void, Never>?
+    // `done` can arrive while queued sentences are still appearing; the
+    // waiting indicator clears only once the queue has drained.
+    private var pendingDone = false
+
     // Barge-in: the user started speaking over her — stop her voice now.
     func interruptPlayback() {
         playToken += 1
@@ -109,6 +130,15 @@ final class ChatModel: ObservableObject {
         speaking = false
         playContinuation?.resume()
         playContinuation = nil
+        // kb23: undisplayed queued sentences go too — she stops talking,
+        // so they must not appear (or speak) after the interruption.
+        displayQueue.removeAll()
+        displayTimer?.cancel()
+        displayTimer = nil
+        displayGateToken += 1
+        lastDisplayedAt = nil
+        lastPlaybackStarted = false
+        pendingDone = false
     }
 
     init(model: TrialViewModel) {
@@ -193,6 +223,7 @@ final class ChatModel: ObservableObject {
         bubbles.append(ChatBubble(mine: true, text: text))
         saveHistory()
         waiting = true
+        pendingDone = false
         // No breath ack: the full-volume breath clip after every utterance
         // read as a burst of noise (user, 2026-12-17). Status text covers it.
         let id = UUID().uuidString
@@ -208,6 +239,7 @@ final class ChatModel: ObservableObject {
         bubbles.append(ChatBubble(mine: true, text: text))
         saveHistory()
         waiting = true
+        pendingDone = false
         let id = UUID().uuidString
         activeReqs.insert(id)
         let client = RelayClient(crypto: crypto)
@@ -218,32 +250,84 @@ final class ChatModel: ObservableObject {
         guard let type = msg["t"] as? String else { return }
         // Ignore sentences for requests from before a reset (or unknown ids).
         if let rid = msg["id"] as? String, !activeReqs.contains(rid) { return }
-        if type == "done" { waiting = false; return }
+        if type == "done" {
+            if displayQueue.isEmpty { waiting = false } else { pendingDone = true }
+            return
+        }
         guard type == "sent" else { return }
         let text = msg["text"] as? String ?? ""
         let style = Self.applyEmotionTag(msg["style"] as? String ?? "")
         let seed = UInt32(truncatingIfNeeded: (msg["seed"] as? NSNumber)?.int64Value ?? 11)
         let media = msg["media"] as? String
         if let media { updateHeat(media: media) }
-        bubbles.append(ChatBubble(mine: false, text: text, mediaCode: media))
+        // Media-only sends (empty text) keep their old immediate display;
+        // text sentences go through the kb23 display queue.
+        if text.isEmpty {
+            bubbles.append(ChatBubble(mine: false, text: text, mediaCode: media))
+            saveHistory()
+            return
+        }
+        displayQueue.append(PendingSentence(
+            text: text, style: style, seed: seed,
+            media: media, shelf: msg["shelf"] as? String))
+        pumpDisplay()
+    }
+
+    // Shows the next queued sentence when the gate is open: no sentence
+    // shown yet, the previous sentence's voice has started, or 0.8 s have
+    // passed since it was displayed. Otherwise arms a timer for the rest
+    // of the 0.8 s.
+    private func pumpDisplay() {
+        guard !displayQueue.isEmpty else {
+            if pendingDone { pendingDone = false; waiting = false }
+            return
+        }
+        guard let last = lastDisplayedAt else { displayNext(); return }
+        if lastPlaybackStarted { displayNext(); return }
+        let elapsed = Date().timeIntervalSince(last)
+        if elapsed >= 0.8 { displayNext(); return }
+        displayTimer?.cancel()
+        let token = displayGateToken
+        let remaining = UInt64((0.8 - elapsed) * 1_000_000_000)
+        displayTimer = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: remaining)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard let self, token == self.displayGateToken else { return }
+                self.pumpDisplay()
+            }
+        }
+    }
+
+    private func displayNext() {
+        guard !displayQueue.isEmpty else { return }
+        let sentence = displayQueue.removeFirst()
+        displayTimer?.cancel()
+        displayTimer = nil
+        displayGateToken += 1
+        lastDisplayedAt = Date()
+        lastPlaybackStarted = false
+        bubbles.append(ChatBubble(mine: false, text: sentence.text, mediaCode: sentence.media))
         saveHistory()
-        if text.isEmpty { return }
         let index = bubbles.count - 1
         let previous = synthChain
-        if let shelf = msg["shelf"] as? String, let url = MediaStore.url(for: "shelf-\(shelf)") {
+        if let shelf = sentence.shelf, let url = MediaStore.url(for: "shelf-\(shelf)") {
             if bubbles.indices.contains(index) { bubbles[index].audioURL = url; saveHistory() }
             let token = playToken
             synthChain = Task {
                 await previous?.value
                 guard token == playToken else { return }
-                await play(url)
+                await play(url, signalsDisplay: true)
             }
         } else {
             synthChain = Task {
                 await previous?.value
-                await speak(text: text, style: style, seed: seed, bubbleIndex: index)
+                await speak(text: sentence.text, style: sentence.style, seed: sentence.seed, bubbleIndex: index)
             }
         }
+        if displayQueue.isEmpty, pendingDone { pendingDone = false; waiting = false }
+        // Arm the 0.8 s fallback for the sentence just shown.
+        pumpDisplay()
     }
 
     // Emotion tags: the worker prefixes the style with [tag]; map it to a
@@ -284,7 +368,7 @@ final class ChatModel: ObservableObject {
                 let url = try await model.synthesizeChat(text: text, style: style, seed: seed)
                 guard token == playToken else { return }
                 if bubbles.indices.contains(bubbleIndex) { bubbles[bubbleIndex].audioURL = url; saveHistory() }
-                await play(url)
+                await play(url, signalsDisplay: true)
                 return
             } catch {
                 if attempt == 3 { return } // keep the text bubble
@@ -303,7 +387,7 @@ final class ChatModel: ObservableObject {
         }
     }
 
-    private func play(_ url: URL) async {
+    private func play(_ url: URL, signalsDisplay: Bool = false) async {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         if callActive {
@@ -326,6 +410,11 @@ final class ChatModel: ObservableObject {
             if !audio.play() {
                 playContinuation?.resume()
                 playContinuation = nil
+            } else if signalsDisplay {
+                // kb23: this sentence's voice has started — the next
+                // queued sentence may appear now.
+                lastPlaybackStarted = true
+                pumpDisplay()
             }
         }
         player = nil
@@ -605,7 +694,7 @@ struct ChatView: View {
                         }
                     }
                     Section("版") {
-                        Text("kb22（Haas聞き取り）")
+                        Text("kb23（まとめ送り対応）")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                     Section("モデル") {
